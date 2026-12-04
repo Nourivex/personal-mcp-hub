@@ -1,7 +1,11 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { getDatabase } from '../services/db.js';
-import { sendTelegramMessage } from '../services/telegramBot.js';
+import {
+  sendTelegramDocument,
+  sendTelegramMessage,
+  sendTelegramPhoto,
+} from '../services/telegramBot.js';
 
 export function registerTelegramTools(server: McpServer): void {
   server.tool(
@@ -106,6 +110,104 @@ export function registerTelegramTools(server: McpServer): void {
               {
                 count: messages.length,
                 messages,
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  server.tool(
+    'send_telegram_photo',
+    'Mengirim gambar (dari URL atau base64) ke Telegram pribadi pengguna dengan caption HTML opsional.',
+    {
+      photo_url: z.string().url().optional().describe('URL gambar publik yang akan dikirim'),
+      base64_data: z.string().min(1).optional().describe('Data gambar dalam format base64 (atau data URI)'),
+      caption: z.string().optional().describe('Caption opsional (mendukung tag HTML Telegram yang valid)'),
+      disable_notification: z
+        .boolean()
+        .default(false)
+        .describe('Kirim tanpa suara notifikasi'),
+    },
+    async ({ photo_url, base64_data, caption, disable_notification }) => {
+      if (!photo_url && !base64_data) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Validasi gagal: salah satu dari photo_url atau base64_data wajib diisi.',
+            },
+          ],
+        };
+      }
+
+      const result = await sendTelegramPhoto({
+        photoUrl: photo_url,
+        base64Data: base64_data,
+        caption,
+        disableNotification: disable_notification,
+      });
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                status: 'sent',
+                message_id: result.message_id,
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  server.tool(
+    'send_telegram_document',
+    'Mengirim file dokumen/kode (dari string teks atau base64) ke Telegram pribadi pengguna.',
+    {
+      filename: z.string().min(1).describe('Nama file beserta ekstensi, misal script.py atau report.md'),
+      content: z.string().optional().describe('Isi file berupa teks atau kode'),
+      base64_data: z.string().min(1).optional().describe('Isi file dalam format base64'),
+      caption: z.string().optional().describe('Caption opsional (mendukung tag HTML Telegram yang valid)'),
+    },
+    async ({ filename, content, base64_data, caption }) => {
+      if (content === undefined && !base64_data) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Validasi gagal: salah satu dari content atau base64_data wajib diisi.',
+            },
+          ],
+        };
+      }
+
+      const result = await sendTelegramDocument({
+        filename,
+        content,
+        base64Data: base64_data,
+        caption,
+      });
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                status: 'sent',
+                filename,
+                message_id: result.message_id,
               },
               null,
               2,

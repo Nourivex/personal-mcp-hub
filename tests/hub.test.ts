@@ -185,6 +185,9 @@ const {
   chunkTelegramMessage,
   sanitizeTelegramHtml,
   handleTelegramWebhookUpdate,
+  sendTelegramMessage,
+  sendTelegramPhoto,
+  sendTelegramDocument,
 } = await import('../src/services/telegramBot.js');
 
 describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
@@ -469,6 +472,8 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
       'send_telegram_digest',
       'check_news_history',
       'get_telegram_inbox',
+      'send_telegram_photo',
+      'send_telegram_document',
       'query_curated_tech_feed',
       'fetch_clean_web',
       'check_services_health',
@@ -481,15 +486,103 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
     assert.ok(!rawText.includes('trigger_db_backup'), 'trigger_db_backup should be removed');
   });
 
-  it('sanitizes HTML and chunks long Telegram messages', () => {
+  it('sanitizes HTML (<br>, <p>, <pre><code class="language-python">) and chunks long Telegram messages', () => {
     const sanitized = sanitizeTelegramHtml('<b>Hello</b> <script>alert(1)</script> & 1 < 2');
     assert.equal(sanitized, '<b>Hello</b> &lt;script&gt;alert(1)&lt;/script&gt; &amp; 1 &lt; 2');
+
+    const withBreaks = sanitizeTelegramHtml('<p>Baris 1</p>Baris 2<br>Baris 3<br/>Baris 4<br />Akhir');
+    assert.equal(withBreaks, 'Baris 1\nBaris 2\nBaris 3\nBaris 4\nAkhir');
+
+    const codeBlock = sanitizeTelegramHtml(
+      '<pre><code class="language-python">if a < b and c > d:\n    print("ok & done")</code></pre>',
+    );
+    assert.equal(
+      codeBlock,
+      '<pre><code class="language-python">if a &lt; b and c &gt; d:\n    print("ok &amp; done")</code></pre>',
+    );
 
     const longText = Array.from({ length: 100 }, (_, i) => `Line ${i}: ${'x'.repeat(50)}`).join('\n');
     const chunks = chunkTelegramMessage(longText, 4000);
     assert.ok(chunks.length > 1);
     for (const chunk of chunks) {
       assert.ok(chunk.length <= 4000);
+    }
+  });
+
+  it('retries transient fetch failures and sends photo/document payloads to Telegram', async () => {
+    const originalFetch = globalThis.fetch;
+    let attempts = 0;
+
+    try {
+      // 1. Test retry logic on sendTelegramMessage (2 failures, 3rd succeeds)
+      globalThis.fetch = (async () => {
+        attempts += 1;
+        if (attempts < 3) {
+          throw new TypeError('fetch failed');
+        }
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 777 } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      const msgRes = await sendTelegramMessage({
+        title: 'Retry Test',
+        bodyHtml: 'Line 1<br>Line 2',
+      });
+      assert.equal(attempts, 3);
+      assert.deepEqual(msgRes.messageIds, [777]);
+
+      // 2. Test sendTelegramPhoto with photo_url (JSON)
+      let capturedUrl = '';
+      let capturedBody: unknown = null;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        capturedUrl = String(input);
+        capturedBody = init?.body ?? null;
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 888 } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      const photoUrlRes = await sendTelegramPhoto({
+        photoUrl: 'https://example.com/pic.png',
+        caption: '<b>Chart</b><br>1 < 2',
+        disableNotification: true,
+      });
+      assert.equal(photoUrlRes.message_id, 888);
+      assert.ok(capturedUrl.endsWith('/sendPhoto'));
+      const parsedPhotoJson = JSON.parse(String(capturedBody)) as Record<string, unknown>;
+      assert.equal(parsedPhotoJson.photo, 'https://example.com/pic.png');
+      assert.equal(parsedPhotoJson.caption, '<b>Chart</b>\n1 &lt; 2');
+      assert.equal(parsedPhotoJson.parse_mode, 'HTML');
+      assert.equal(parsedPhotoJson.disable_notification, true);
+
+      // 3. Test sendTelegramPhoto with base64_data (FormData)
+      const base64Png = Buffer.from('fake-png-bytes').toString('base64');
+      const photoB64Res = await sendTelegramPhoto({
+        base64Data: `data:image/png;base64,${base64Png}`,
+        caption: 'Base64 Pic',
+      });
+      assert.equal(photoB64Res.message_id, 888);
+      assert.ok(capturedBody instanceof FormData);
+      assert.equal((capturedBody as FormData).get('parse_mode'), 'HTML');
+      assert.ok((capturedBody as FormData).get('photo') instanceof Blob);
+
+      // 4. Test sendTelegramDocument with content (FormData)
+      const docRes = await sendTelegramDocument({
+        filename: 'script.py',
+        content: 'print("hello")\n',
+        caption: '<i>Python script</i>',
+      });
+      assert.equal(docRes.message_id, 888);
+      assert.ok(capturedUrl.endsWith('/sendDocument'));
+      assert.ok(capturedBody instanceof FormData);
+      const docFile = (capturedBody as FormData).get('document') as File;
+      assert.equal(docFile.name, 'script.py');
+      assert.equal((capturedBody as FormData).get('caption'), '<i>Python script</i>');
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 
