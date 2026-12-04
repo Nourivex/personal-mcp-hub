@@ -5,8 +5,18 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('production'),
 
-  // Security
+  // Security & OAuth 2.1
+  PUBLIC_BASE_URL: z
+    .string()
+    .optional()
+    .transform((val) => {
+      const trimmed = val?.trim();
+      if (!trimmed) return 'http://localhost:3000';
+      return trimmed.replace(/\/+$/, '');
+    }),
   MCP_SECRET_TOKEN: z.string().min(16, 'MCP_SECRET_TOKEN must be at least 16 characters'),
+  MCP_OAUTH_CLIENT_ID: z.string().optional().default(''),
+  MCP_OAUTH_CLIENT_SECRET: z.string().optional().default(''),
 
   // Telegram Bot
   TELEGRAM_BOT_TOKEN: z.string().min(1, 'TELEGRAM_BOT_TOKEN is required'),

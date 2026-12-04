@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import { serve } from '@hono/node-server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 process.env.NODE_ENV = 'test';
 process.env.PORT = '3000';
+process.env.PUBLIC_BASE_URL = 'https://mcp.nour.web.id';
 process.env.MCP_SECRET_TOKEN = 'test-secret-token-0123456789abcdef';
+process.env.MCP_OAUTH_CLIENT_ID = 'gemini-test-client';
+process.env.MCP_OAUTH_CLIENT_SECRET = 'gemini-test-secret';
 process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN';
 process.env.TELEGRAM_ALLOWED_CHAT_ID = '999888777';
 process.env.TELEGRAM_WEBHOOK_SECRET = 'webhook-secret-1234';
@@ -210,13 +214,199 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
     assert.equal(data.status, 'ok');
   });
 
-  it('rejects /mcp without Bearer token', async () => {
+  it('rejects /mcp without Bearer token and returns WWW-Authenticate header', async () => {
     const res = await fetch(`${baseUrl}/mcp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', method: 'initialize', id: 1 }),
     });
     assert.equal(res.status, 401);
+    const wwwAuth = res.headers.get('www-authenticate');
+    assert.equal(
+      wwwAuth,
+      'Bearer resource_metadata="https://mcp.nour.web.id/.well-known/oauth-protected-resource"',
+    );
+  });
+
+  it('serves RFC 9728 and RFC 8414 OAuth discovery metadata', async () => {
+    const prRes = await fetch(`${baseUrl}/.well-known/oauth-protected-resource`);
+    assert.equal(prRes.status, 200);
+    const pr = (await prRes.json()) as {
+      resource: string;
+      authorization_servers: string[];
+      bearer_methods_supported: string[];
+    };
+    assert.equal(pr.resource, 'https://mcp.nour.web.id/mcp');
+    assert.deepEqual(pr.authorization_servers, ['https://mcp.nour.web.id']);
+    assert.deepEqual(pr.bearer_methods_supported, ['header']);
+
+    const prMcpRes = await fetch(`${baseUrl}/.well-known/oauth-protected-resource/mcp`);
+    assert.equal(prMcpRes.status, 200);
+
+    const asRes = await fetch(`${baseUrl}/.well-known/oauth-authorization-server`);
+    assert.equal(asRes.status, 200);
+    const as = (await asRes.json()) as {
+      issuer: string;
+      authorization_endpoint: string;
+      token_endpoint: string;
+      registration_endpoint: string;
+      code_challenge_methods_supported: string[];
+    };
+    assert.equal(as.issuer, 'https://mcp.nour.web.id');
+    assert.equal(as.authorization_endpoint, 'https://mcp.nour.web.id/oauth/authorize');
+    assert.equal(as.token_endpoint, 'https://mcp.nour.web.id/oauth/token');
+    assert.equal(as.registration_endpoint, 'https://mcp.nour.web.id/oauth/register');
+    assert.deepEqual(as.code_challenge_methods_supported, ['S256']);
+  });
+
+  it('supports Dynamic Client Registration (RFC 7591) and full PKCE S256 OAuth flow to access /mcp', async () => {
+    // 1. Dynamic Client Registration
+    const regRes = await fetch(`${baseUrl}/oauth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Gemini Test Dynamic',
+        redirect_uris: ['https://gemini.google.com/callback'],
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const regData = (await regRes.json()) as { client_id: string; client_secret: string };
+    assert.ok(regData.client_id.startsWith('dyn_'));
+    assert.ok(regData.client_secret.length > 10);
+
+    // 2. PKCE S256 setup
+    const codeVerifier = crypto.randomBytes(32).toString('base64url');
+    const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+    const redirectUri = 'https://gemini.google.com/callback';
+    const state = 'xyz-state-123';
+
+    // 3. GET /oauth/authorize renders HTML consent form
+    const getAuthRes = await fetch(
+      `${baseUrl}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(process.env.MCP_OAUTH_CLIENT_ID!)}&redirect_uri=${encodeURIComponent(redirectUri)}&state=${state}&code_challenge=${codeChallenge}&code_challenge_method=S256`,
+    );
+    assert.equal(getAuthRes.status, 200);
+    const html = await getAuthRes.text();
+    assert.ok(html.includes('admin_token'));
+
+    // 4. POST /oauth/authorize rejects invalid passphrase
+    const badAuthRes = await fetch(`${baseUrl}/oauth/authorize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: process.env.MCP_OAUTH_CLIENT_ID!,
+        redirect_uri: redirectUri,
+        state,
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        admin_token: 'wrong-passphrase',
+      }),
+      redirect: 'manual',
+    });
+    assert.equal(badAuthRes.status, 403);
+
+    // 5. POST /oauth/authorize with valid MCP_SECRET_TOKEN redirects with code & state
+    const okAuthRes = await fetch(`${baseUrl}/oauth/authorize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: process.env.MCP_OAUTH_CLIENT_ID!,
+        redirect_uri: redirectUri,
+        state,
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        admin_token: process.env.MCP_SECRET_TOKEN!,
+      }),
+      redirect: 'manual',
+    });
+    assert.equal(okAuthRes.status, 302);
+    const location = okAuthRes.headers.get('location');
+    assert.ok(location);
+    const parsedRedirect = new URL(location);
+    const code = parsedRedirect.searchParams.get('code');
+    assert.ok(code);
+    assert.equal(parsedRedirect.searchParams.get('state'), state);
+
+    // 6. POST /oauth/token rejects wrong PKCE code_verifier
+    const basicCreds = Buffer.from(
+      `${process.env.MCP_OAUTH_CLIENT_ID}:${process.env.MCP_OAUTH_CLIENT_SECRET}`,
+    ).toString('base64');
+    const badTokenRes = await fetch(`${baseUrl}/oauth/token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: `Basic ${basicCreds}`,
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: 'wrong-verifier',
+      }),
+    });
+    assert.equal(badTokenRes.status, 400);
+
+    // 7. POST /oauth/token succeeds with valid code_verifier
+    const tokenRes = await fetch(`${baseUrl}/oauth/token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: `Basic ${basicCreds}`,
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: codeVerifier,
+      }),
+    });
+    assert.equal(tokenRes.status, 200);
+    const tokenData = (await tokenRes.json()) as {
+      access_token: string;
+      token_type: string;
+      expires_in: number;
+      refresh_token: string;
+    };
+    assert.equal(tokenData.token_type, 'Bearer');
+    assert.equal(tokenData.expires_in, 86400);
+    assert.ok(tokenData.access_token);
+    assert.ok(tokenData.refresh_token);
+
+    // 8. Access /mcp using OAuth access_token
+    const mcpRes = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${tokenData.access_token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'gemini-oauth-client', version: '1.0.0' },
+        },
+      }),
+    });
+    assert.equal(mcpRes.status, 200);
+
+    // 9. Refresh token grant works
+    const refreshRes = await fetch(`${baseUrl}/oauth/token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: `Basic ${basicCreds}`,
+      },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: tokenData.refresh_token,
+      }),
+    });
+    assert.equal(refreshRes.status, 200);
+    const refreshed = (await refreshRes.json()) as { access_token: string };
+    assert.ok(refreshed.access_token);
   });
 
   it('initializes MCP session and lists all 8 registered tools (without trigger_db_backup)', async () => {

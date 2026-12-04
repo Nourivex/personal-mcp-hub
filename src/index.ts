@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { type HttpBindings, serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { getEnv } from './config/env.js';
@@ -7,18 +6,12 @@ import {
   handleMcpPost,
   handleMcpSessionRequest,
 } from './mcp/transport.js';
+import { createOAuthRouter, timingSafeEqualStr, verifyBearerToken } from './oauth.js';
 import { initDatabase, resetDatabaseInstance } from './services/db.js';
 import {
   handleTelegramWebhookUpdate,
   type TelegramUpdatePayload,
 } from './services/telegramBot.js';
-
-function timingSafeEqualStr(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
 
 export function createApp() {
   const env = getEnv();
@@ -35,26 +28,35 @@ export function createApp() {
     });
   });
 
-  // 2. Bearer Token Auth Middleware for /mcp
+  // 2. OAuth 2.1 Discovery & Endpoints (RFC 9728, RFC 8414, RFC 7591, Authorize & Token)
+  app.route('/', createOAuthRouter());
+
+  // 3. Bearer Token Auth Middleware for /mcp (mendukung MCP_SECRET_TOKEN langsung & OAuth access_token)
   app.use('/mcp', async (c, next) => {
     const authHeader = c.req.header('authorization') ?? '';
     const prefix = 'Bearer ';
+    const wwwAuthenticate = `Bearer resource_metadata="${env.PUBLIC_BASE_URL}/.well-known/oauth-protected-resource"`;
+
     if (!authHeader.startsWith(prefix)) {
+      c.header('WWW-Authenticate', wwwAuthenticate);
       return c.json({ error: 'Unauthorized: Missing Bearer token' }, 401);
     }
+
     const token = authHeader.slice(prefix.length).trim();
-    if (!timingSafeEqualStr(token, env.MCP_SECRET_TOKEN)) {
-      return c.json({ error: 'Unauthorized: Invalid token' }, 401);
+    if (!verifyBearerToken(token, env)) {
+      c.header('WWW-Authenticate', wwwAuthenticate);
+      return c.json({ error: 'Unauthorized: Invalid or expired token' }, 401);
     }
+
     await next();
   });
 
-  // 3. MCP Streamable HTTP endpoints
+  // 4. MCP Streamable HTTP endpoints
   app.post('/mcp', handleMcpPost);
   app.get('/mcp', handleMcpSessionRequest);
   app.delete('/mcp', handleMcpSessionRequest);
 
-  // 4. Telegram Webhook endpoint
+  // 5. Telegram Webhook endpoint
   app.post('/webhook/telegram/:secret', async (c) => {
     const pathSecret = c.req.param('secret');
     const headerSecret = c.req.header('x-telegram-bot-api-secret-token') ?? '';
@@ -91,6 +93,7 @@ if (isMain && process.env.NODE_ENV !== 'test') {
     },
     (info) => {
       console.log(`[Personal MCP Hub] Listening on http://0.0.0.0:${info.port}`);
+      console.log(`[Personal MCP Hub] Public Base URL: ${env.PUBLIC_BASE_URL}`);
       console.log('[Personal MCP Hub] Storage: Supabase PostgreSQL (stateless mode)');
     },
   );
