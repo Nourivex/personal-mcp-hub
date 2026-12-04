@@ -25,6 +25,7 @@ RUN groupadd --system --gid 1001 nodejs \
 COPY --from=builder --chown=mcpuser:nodejs /app/package*.json ./
 COPY --from=builder --chown=mcpuser:nodejs /app/node_modules ./node_modules
 COPY --from=builder --chown=mcpuser:nodejs /app/dist ./dist
+COPY --chown=mcpuser:nodejs public ./public
 
 USER mcpuser
 

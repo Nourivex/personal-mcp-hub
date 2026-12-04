@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { type HttpBindings, serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { getEnv } from './config/env.js';
@@ -27,6 +29,31 @@ export function createApp() {
       timestamp: new Date().toISOString(),
     });
   });
+
+  // 1b. Public static icon & favicon endpoints (tanpa Bearer/OAuth token)
+  const publicDir = path.resolve(import.meta.dirname, '..', 'public');
+  const servePublicAsset = async (
+    filename: string,
+    contentType: string,
+  ): Promise<Response> => {
+    try {
+      const fileBuffer = await fs.readFile(path.join(publicDir, filename));
+      return new Response(new Uint8Array(fileBuffer), {
+        status: 200,
+        headers: {
+          'Content-Type': contentType,
+          'Cache-Control': 'public, max-age=86400',
+        },
+      });
+    } catch {
+      return new Response('Not Found', { status: 404 });
+    }
+  };
+
+  app.get('/icon.png', () => servePublicAsset('icon.png', 'image/png'));
+  app.get('/icon.svg', () => servePublicAsset('icon.svg', 'image/svg+xml'));
+  app.get('/favicon.ico', () => servePublicAsset('icon.png', 'image/png'));
+  app.get('/apple-touch-icon.png', () => servePublicAsset('icon.png', 'image/png'));
 
   // 2. OAuth 2.1 Discovery & Endpoints (RFC 9728, RFC 8414, RFC 7591, Authorize & Token)
   app.route('/', createOAuthRouter());

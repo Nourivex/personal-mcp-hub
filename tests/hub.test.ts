@@ -253,13 +253,36 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
       authorization_endpoint: string;
       token_endpoint: string;
       registration_endpoint: string;
+      logo_uri: string;
       code_challenge_methods_supported: string[];
     };
     assert.equal(as.issuer, 'https://mcp.nour.web.id');
     assert.equal(as.authorization_endpoint, 'https://mcp.nour.web.id/oauth/authorize');
     assert.equal(as.token_endpoint, 'https://mcp.nour.web.id/oauth/token');
     assert.equal(as.registration_endpoint, 'https://mcp.nour.web.id/oauth/register');
+    assert.equal(as.logo_uri, 'https://mcp.nour.web.id/icon.png');
     assert.deepEqual(as.code_challenge_methods_supported, ['S256']);
+  });
+
+  it('serves public icon and favicon endpoints without authentication', async () => {
+    const pngRes = await fetch(`${baseUrl}/icon.png`);
+    assert.equal(pngRes.status, 200);
+    assert.equal(pngRes.headers.get('content-type'), 'image/png');
+    assert.equal(pngRes.headers.get('cache-control'), 'public, max-age=86400');
+    const pngBuf = await pngRes.arrayBuffer();
+    assert.ok(pngBuf.byteLength > 1000);
+
+    const svgRes = await fetch(`${baseUrl}/icon.svg`);
+    assert.equal(svgRes.status, 200);
+    assert.equal(svgRes.headers.get('content-type'), 'image/svg+xml');
+
+    const favRes = await fetch(`${baseUrl}/favicon.ico`);
+    assert.equal(favRes.status, 200);
+    assert.equal(favRes.headers.get('content-type'), 'image/png');
+
+    const appleRes = await fetch(`${baseUrl}/apple-touch-icon.png`);
+    assert.equal(appleRes.status, 200);
+    assert.equal(appleRes.headers.get('content-type'), 'image/png');
   });
 
   it('supports Dynamic Client Registration (RFC 7591) and full PKCE S256 OAuth flow to access /mcp', async () => {
