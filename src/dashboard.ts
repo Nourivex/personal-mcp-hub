@@ -26,6 +26,14 @@ const DASH_SESSION_COOKIE = 'mcp_pub_session';
 const NEW_TOKEN_FLASH_COOKIE = 'mcp_new_token_flash';
 const CONFIG_NOTICE_COOKIE = 'mcp_cfg_notice';
 
+const SVG_ICONS = {
+  sun: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+  moon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+  globe: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>',
+  copy: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  shield: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>',
+};
+
 function cookieOpts(env: EnvConfig, maxAgeSec: number) {
   return {
     httpOnly: true,
@@ -42,11 +50,14 @@ function buildSupabaseGoogleLoginUrl(env: EnvConfig): string {
   return `${base}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(redirectTo)}`;
 }
 
-const THEME_INIT_SCRIPT = `<script>
+const THEME_LANG_INIT_SCRIPT = `<script>
 (function () {
-  var saved = localStorage.getItem('mcp-theme');
+  var savedTheme = localStorage.getItem('mcp-theme');
   var preferDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  document.documentElement.setAttribute('data-theme', saved || (preferDark ? 'dark' : 'light'));
+  document.documentElement.setAttribute('data-theme', savedTheme || (preferDark ? 'dark' : 'light'));
+  var savedLang = localStorage.getItem('mcp-lang') || 'en';
+  document.documentElement.setAttribute('data-lang', savedLang);
+  document.documentElement.lang = savedLang;
 })();
 </script>`;
 
@@ -91,6 +102,42 @@ const SHARED_THEME_CSS = `
   }
 `;
 
+const I18N_CLIENT_SCRIPT = `
+  var SUN_SVG = '${SVG_ICONS.sun}';
+  var MOON_SVG = '${SVG_ICONS.moon}';
+  function updateThemeBtn() {
+    var cur = document.documentElement.getAttribute('data-theme') || 'light';
+    document.getElementById('theme-toggle').innerHTML = cur === 'dark' ? (SUN_SVG + ' Light') : (MOON_SVG + ' Dark');
+  }
+  function toggleTheme() {
+    var cur = document.documentElement.getAttribute('data-theme') || 'light';
+    var next = cur === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem('mcp-theme', next);
+    updateThemeBtn();
+  }
+  function applyLang(lang) {
+    document.documentElement.setAttribute('data-lang', lang);
+    document.documentElement.lang = lang;
+    var lbl = document.getElementById('lang-label');
+    if (lbl) lbl.textContent = lang.toUpperCase();
+    var nodes = document.querySelectorAll('[data-i18n-en]');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      var val = el.getAttribute('data-i18n-' + lang);
+      if (val !== null) el.textContent = val;
+    }
+  }
+  function toggleLang() {
+    var cur = document.documentElement.getAttribute('data-lang') || 'en';
+    var next = cur === 'en' ? 'id' : 'en';
+    localStorage.setItem('mcp-lang', next);
+    applyLang(next);
+  }
+  updateThemeBtn();
+  applyLang(document.documentElement.getAttribute('data-lang') || 'en');
+`;
+
 function renderAuthPage(params: {
   googleUrl: string;
   showAdmin?: boolean;
@@ -106,24 +153,24 @@ function renderAuthPage(params: {
 
   const adminSection = params.showAdmin
     ? `<div style="margin-top:18px;padding-top:16px;border-top:1px dashed var(--border);">
-        <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:8px;">Akses Pengelola</div>
+        <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:8px;">Owner Access</div>
         <form method="POST" action="/dashboard/auth/login">
           <input name="email" type="hidden" value="admin@mcp.nour.web.id" />
           <label for="admin-pass">Passkey</label>
-          <input id="admin-pass" name="password" type="password" required placeholder="Masukkan passkey pengelola" />
-          <button type="submit" class="btn-alt">Masuk sebagai Pengelola</button>
+          <input id="admin-pass" name="password" type="password" required placeholder="Enter owner passkey" />
+          <button type="submit" class="btn-alt">Sign in as Owner</button>
         </form>
       </div>`
     : '';
 
   return `<!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Masuk — Personal MCP Hub</title>
+  <title>Sign In — Personal MCP Hub</title>
   <link rel="icon" href="/favicon.ico" />
-  ${THEME_INIT_SCRIPT}
+  ${THEME_LANG_INIT_SCRIPT}
   <style>
     ${SHARED_THEME_CSS}
     * { box-sizing: border-box; }
@@ -142,15 +189,18 @@ function renderAuthPage(params: {
 </head>
 <body>
   <div class="box">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
-      <div style="display:flex;align-items:center;gap:12px;">
-        <img src="/icon.png" alt="MCP Hub" width="40" height="40" style="border-radius:10px;border:1px solid var(--border);" />
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:16px;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <img src="/icon.png" alt="MCP Hub" width="38" height="38" style="border-radius:10px;border:1px solid var(--border);" />
         <div>
-          <div style="font-size:16px;font-weight:700;">Personal MCP Dashboard</div>
-          <div style="font-size:12px;color:var(--muted);">Kelola Token &amp; Integrasi Pribadi</div>
+          <div style="font-size:15.5px;font-weight:700;">Personal MCP Dashboard</div>
+          <div style="font-size:12px;color:var(--muted);" data-i18n-en="Manage Tokens &amp; Private Integrations" data-i18n-id="Kelola Token &amp; Integrasi Pribadi">Manage Tokens &amp; Private Integrations</div>
         </div>
       </div>
-      <button id="theme-toggle" type="button" class="btn-alt" style="width:auto;padding:6px 10px;font-size:12px;" onclick="toggleTheme()">Theme</button>
+      <div style="display:flex;gap:6px;">
+        <button id="lang-toggle" type="button" class="btn-alt" style="width:auto;padding:6px 9px;font-size:12px;" onclick="toggleLang()">${SVG_ICONS.globe} <span id="lang-label">EN</span></button>
+        <button id="theme-toggle" type="button" class="btn-alt" style="width:auto;padding:6px 9px;font-size:12px;" onclick="toggleTheme()"></button>
+      </div>
     </div>
 
     ${errBox}
@@ -163,59 +213,48 @@ function renderAuthPage(params: {
         <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
         <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
       </svg>
-      Masuk dengan Google
+      <span data-i18n-en="Continue with Google" data-i18n-id="Masuk dengan Google">Continue with Google</span>
     </a>
 
     <div class="tabs">
-      <button id="tab-login" type="button" class="tab-btn active" onclick="switchAuthTab('login')">Masuk dengan Email</button>
-      <button id="tab-reg" type="button" class="tab-btn" onclick="switchAuthTab('reg')">Daftar Akun Baru</button>
+      <button id="tab-login" type="button" class="tab-btn active" onclick="switchAuthTab('login')" data-i18n-en="Sign In with Email" data-i18n-id="Masuk dengan Email">Sign In with Email</button>
+      <button id="tab-reg" type="button" class="tab-btn" onclick="switchAuthTab('reg')" data-i18n-en="Create Account" data-i18n-id="Daftar Akun Baru">Create Account</button>
     </div>
 
     <div id="panel-login" class="panel active">
       <form method="POST" action="/dashboard/auth/login" autocomplete="on">
-        <label for="login-email">Alamat Email</label>
-        <input id="login-email" name="email" type="email" autocomplete="email" required placeholder="nama@email.com" />
-        <label for="login-pass">Kata Sandi</label>
+        <label for="login-email" data-i18n-en="Email Address" data-i18n-id="Alamat Email">Email Address</label>
+        <input id="login-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
+        <label for="login-pass" data-i18n-en="Password" data-i18n-id="Kata Sandi">Password</label>
         <input id="login-pass" name="password" type="password" autocomplete="current-password" required placeholder="••••••••" />
-        <button type="submit" class="btn">Masuk</button>
+        <button type="submit" class="btn" data-i18n-en="Sign In" data-i18n-id="Masuk">Sign In</button>
       </form>
     </div>
 
     <div id="panel-reg" class="panel">
       <form method="POST" action="/dashboard/auth/register" autocomplete="on">
-        <label for="reg-email">Alamat Email</label>
-        <input id="reg-email" name="email" type="email" autocomplete="email" required placeholder="nama@email.com" />
-        <label for="reg-pass">Buat Kata Sandi (minimal 6 karakter)</label>
+        <label for="reg-email" data-i18n-en="Email Address" data-i18n-id="Alamat Email">Email Address</label>
+        <input id="reg-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
+        <label for="reg-pass" data-i18n-en="Create Password (min. 6 characters)" data-i18n-id="Buat Kata Sandi (minimal 6 karakter)">Create Password (min. 6 characters)</label>
         <input id="reg-pass" name="password" type="password" autocomplete="new-password" minlength="6" required placeholder="••••••••" />
-        <button type="submit" class="btn">Buat Akun</button>
+        <button type="submit" class="btn" data-i18n-en="Create Account" data-i18n-id="Buat Akun">Create Account</button>
       </form>
     </div>
 
     ${adminSection}
 
     <div style="margin-top:16px;text-align:center;">
-      <a href="/" style="font-size:12.5px;color:var(--muted);text-decoration:none;">&larr; Kembali ke Beranda</a>
+      <a href="/" style="font-size:12.5px;color:var(--muted);text-decoration:none;" data-i18n-en="← Back to Home" data-i18n-id="← Kembali ke Beranda">&larr; Back to Home</a>
     </div>
   </div>
   <script>
-    function updateThemeBtn() {
-      var cur = document.documentElement.getAttribute('data-theme') || 'light';
-      document.getElementById('theme-toggle').textContent = cur === 'dark' ? '☀️ Light' : '🌙 Dark';
-    }
-    function toggleTheme() {
-      var cur = document.documentElement.getAttribute('data-theme') || 'light';
-      var next = cur === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
-      localStorage.setItem('mcp-theme', next);
-      updateThemeBtn();
-    }
+    ${I18N_CLIENT_SCRIPT}
     function switchAuthTab(mode) {
       document.getElementById('tab-login').classList.toggle('active', mode === 'login');
       document.getElementById('tab-reg').classList.toggle('active', mode === 'reg');
       document.getElementById('panel-login').classList.toggle('active', mode === 'login');
       document.getElementById('panel-reg').classList.toggle('active', mode === 'reg');
     }
-    updateThemeBtn();
   </script>
 </body>
 </html>`;
@@ -223,15 +262,15 @@ function renderAuthPage(params: {
 
 function renderGoogleCallbackBridgeHtml(): string {
   return `<!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Memverifikasi Akun Google...</title>
-  ${THEME_INIT_SCRIPT}
+  <title>Completing Google Sign-In...</title>
+  ${THEME_LANG_INIT_SCRIPT}
   <style>${SHARED_THEME_CSS}</style>
 </head>
 <body style="font-family:var(--sans);background:var(--bg);color:var(--text);display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">
-  <div id="status" style="font-size:14px;color:var(--muted);">Menyelesaikan login Google...</div>
+  <div id="status" style="font-size:14px;color:var(--muted);">Completing Google sign-in...</div>
   <script>
     (function () {
       var hash = window.location.hash ? window.location.hash.substring(1) : '';
@@ -241,7 +280,7 @@ function renderGoogleCallbackBridgeHtml(): string {
       if (accessToken) {
         window.location.replace('/dashboard/auth/callback?access_token=' + encodeURIComponent(accessToken));
       } else if (err) {
-        document.getElementById('status').textContent = 'Login Google dibatalkan: ' + err;
+        window.location.replace('/dashboard?auth_error=' + encodeURIComponent(err));
       } else {
         window.location.replace('/dashboard');
       }
@@ -267,10 +306,10 @@ function renderDashboardHtml(params: {
 
   const flashBox = params.newToken
     ? `<div style="background:var(--ok-bg);border:1px solid var(--ok-border);padding:14px;border-radius:10px;margin-bottom:16px;">
-        <div style="font-size:12.5px;font-weight:600;color:var(--ok-text);margin-bottom:6px;">Token Baru Dibuat (salin sekarang, tidak ditampilkan ulang):</div>
+        <div style="font-size:12.5px;font-weight:600;color:var(--ok-text);margin-bottom:6px;" data-i18n-en="New Token Created (copy now, it won't be shown again):" data-i18n-id="Token Baru Dibuat (salin sekarang, tidak ditampilkan ulang):">New Token Created (copy now, it won't be shown again):</div>
         <div style="display:flex;gap:8px;">
           <input id="new-tok" class="input-mono" type="text" readonly value="${escapeHtmlAttr(params.newToken)}" />
-          <button type="button" class="btn" onclick="copyById('new-tok', this)">Salin</button>
+          <button type="button" class="btn" onclick="copyById('new-tok', this)">${SVG_ICONS.copy} <span data-i18n-en="Copy" data-i18n-id="Salin">Copy</span></button>
         </div>
       </div>`
     : '';
@@ -285,20 +324,20 @@ function renderDashboardHtml(params: {
 
   const tokenRows =
     params.tokens.length === 0
-      ? '<tr><td colspan="5" style="color:var(--dim);">Belum ada token aktif. Buat token di Kartu 1 untuk membuka akses integrasi pribadi.</td></tr>'
+      ? '<tr><td colspan="5" style="color:var(--dim);" data-i18n-en="No tokens yet. Create one in Card 1 to unlock private integrations." data-i18n-id="Belum ada token aktif. Buat token di Kartu 1 untuk membuka akses integrasi pribadi.">No tokens yet. Create one in Card 1 to unlock private integrations.</td></tr>'
       : params.tokens
           .map(
             (t) => `<tr>
               <td style="font-weight:600;">${escapeHtmlAttr(t.label)}</td>
               <td class="mono accent">${escapeHtmlAttr(t.token_prefix)}...</td>
-              <td>${t.is_revoked ? '<span class="badge badge-err">Dicabut</span>' : '<span class="badge badge-ok">Aktif</span>'}</td>
+              <td>${t.is_revoked ? '<span class="badge badge-err" data-i18n-en="Revoked" data-i18n-id="Dicabut">Revoked</span>' : '<span class="badge badge-ok" data-i18n-en="Active" data-i18n-id="Aktif">Active</span>'}</td>
               <td class="mono" style="color:var(--dim);font-size:11px;">${escapeHtmlAttr(t.created_at)}</td>
               <td style="text-align:right;">
                 ${
                   t.is_revoked
                     ? '-'
                     : `<form method="POST" action="/dashboard/tokens/${t.id}/revoke" style="margin:0;">
-                        <button type="submit" class="btn btn-sm">Cabut</button>
+                        <button type="submit" class="btn btn-sm" data-i18n-en="Revoke" data-i18n-id="Cabut">Revoke</button>
                       </form>`
                 }
               </td>
@@ -308,7 +347,7 @@ function renderDashboardHtml(params: {
 
   const logRows =
     usage.recent_logs.length === 0
-      ? '<tr><td colspan="5" style="color:var(--dim);">Belum ada aktivitas pemakaian tercatat.</td></tr>'
+      ? '<tr><td colspan="5" style="color:var(--dim);" data-i18n-en="No recent usage logs recorded." data-i18n-id="Belum ada aktivitas pemakaian tercatat.">No recent usage logs recorded.</td></tr>'
       : usage.recent_logs
           .slice(0, 15)
           .map(
@@ -323,13 +362,13 @@ function renderDashboardHtml(params: {
           .join('');
 
   return `<!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Dashboard — Personal MCP Hub</title>
   <link rel="icon" href="/favicon.ico" />
-  ${THEME_INIT_SCRIPT}
+  ${THEME_LANG_INIT_SCRIPT}
   <style>
     ${SHARED_THEME_CSS}
     * { box-sizing: border-box; }
@@ -342,7 +381,7 @@ function renderDashboardHtml(params: {
     .mono { font-family: var(--mono); }
     .accent { color: var(--accent); }
     .pill { display:inline-block; padding:2px 8px; border-radius:6px; border:1px solid var(--border); background:var(--surface-2); font-family:var(--mono); font-size:11px; color:var(--muted); }
-    .badge { display:inline-block; padding:2px 8px; border-radius:6px; font-size:11px; font-weight:600; border:1px solid transparent; }
+    .badge { display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:6px; font-size:11px; font-weight:600; border:1px solid transparent; }
     .badge-ok { color:var(--ok-text); background:var(--ok-bg); border-color:var(--ok-border); }
     .badge-err { color:var(--err-text); background:var(--err-bg); border-color:var(--err-border); }
     .btn { display:inline-flex; align-items:center; gap:6px; padding:8px 13px; border-radius:8px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); font-size:12.5px; font-weight:600; cursor:pointer; text-decoration:none; }
@@ -362,14 +401,15 @@ function renderDashboardHtml(params: {
       <div style="display:flex;align-items:center;gap:10px;">
         <img src="/icon.png" alt="MCP Hub" width="34" height="34" style="border-radius:8px;border:1px solid var(--border);" />
         <div>
-          <div style="font-weight:700;font-size:15px;">Dashboard Personal MCP</div>
+          <div style="font-weight:700;font-size:15px;">Personal MCP Dashboard</div>
           <div style="font-size:11.5px;color:var(--muted);">${escapeHtmlAttr(params.email)}</div>
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <button id="theme-toggle" type="button" class="btn btn-sm" onclick="toggleTheme()">Theme</button>
-        <a href="/" class="btn btn-sm">Beranda Publik</a>
-        <a href="/dashboard/logout" class="btn btn-sm">Keluar</a>
+        <button id="lang-toggle" type="button" class="btn btn-sm" onclick="toggleLang()">${SVG_ICONS.globe} <span id="lang-label">EN</span></button>
+        <button id="theme-toggle" type="button" class="btn btn-sm" onclick="toggleTheme()"></button>
+        <a href="/" class="btn btn-sm" data-i18n-en="Public Home" data-i18n-id="Beranda Publik">Public Home</a>
+        <a href="/dashboard/logout" class="btn btn-sm" data-i18n-en="Sign Out" data-i18n-id="Keluar">Sign Out</a>
       </div>
     </header>
 
@@ -378,46 +418,46 @@ function renderDashboardHtml(params: {
     ${errBox}
 
     <div class="stack">
-      <!-- Kartu 1: Quick Connect -->
+      <!-- Card 1: Quick Connect -->
       <section class="card">
-        <h2>1. Quick Connect &amp; Personal Access Token</h2>
-        <p style="margin:0 0 12px;color:var(--muted);">
-          Tempelkan URL MCP di bawah ini ke aplikasi AI Anda. Jika Anda ingin menggunakan alat pribadi (Telegram, n8n, atau arsip blueprint), buat token di bawah lalu masukkan sebagai header <span class="mono">Authorization: Bearer &lt;token&gt;</span>.
+        <h2 data-i18n-en="1. Quick Connect &amp; Personal Access Token" data-i18n-id="1. Quick Connect &amp; Personal Access Token">1. Quick Connect &amp; Personal Access Token</h2>
+        <p style="margin:0 0 12px;color:var(--muted);" data-i18n-en="Paste this MCP URL into your AI client. To unlock private tools (Telegram, n8n, or project blueprints), generate a token below and pass it in the Authorization: Bearer &lt;token&gt; header." data-i18n-id="Tempelkan URL MCP di bawah ini ke aplikasi AI Anda. Untuk membuka alat pribadi (Telegram, n8n, atau arsip blueprint), buat token di bawah lalu kirim melalui header Authorization: Bearer &lt;token&gt;.">
+          Paste this MCP URL into your AI client. To unlock private tools (Telegram, n8n, or project blueprints), generate a token below and pass it in the <span class="mono">Authorization: Bearer &lt;token&gt;</span> header.
         </p>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;align-items:end;">
           <div>
-            <label style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:4px;">URL Server MCP</label>
+            <label style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:4px;" data-i18n-en="MCP Server URL" data-i18n-id="URL Server MCP">MCP Server URL</label>
             <div style="display:flex;gap:8px;">
               <input id="dash-mcp-url" class="input-mono accent" type="text" readonly value="${escapeHtmlAttr(mcpUrl)}" />
-              <button type="button" class="btn" onclick="copyById('dash-mcp-url', this)">Salin</button>
+              <button type="button" class="btn" onclick="copyById('dash-mcp-url', this)">${SVG_ICONS.copy} <span data-i18n-en="Copy" data-i18n-id="Salin">Copy</span></button>
             </div>
           </div>
           <form method="POST" action="/dashboard/tokens" style="display:flex;gap:8px;align-items:end;margin:0;">
             <div style="flex:1;">
-              <label for="tok-label" style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:4px;">Buat Token Baru</label>
-              <input id="tok-label" name="label" class="input-mono" type="text" required placeholder="Nama perangkat (misal: laptop-kerja)" />
+              <label for="tok-label" style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:4px;" data-i18n-en="Create New Token" data-i18n-id="Buat Token Baru">Create New Token</label>
+              <input id="tok-label" name="label" class="input-mono" type="text" required placeholder="Device label (e.g. work-laptop)" />
             </div>
-            <button type="submit" class="btn btn-primary">Buat Token</button>
+            <button type="submit" class="btn btn-primary" data-i18n-en="Generate Token" data-i18n-id="Buat Token">Generate Token</button>
           </form>
         </div>
       </section>
 
-      <!-- Kartu 2: Pengaturan Integrasi Privat Terenkripsi -->
+      <!-- Card 2: Encrypted Private Integration Settings -->
       <section class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <h2 style="margin:0;">2. Pengaturan Integrasi Privat Terenkripsi</h2>
-          <span class="badge badge-ok">Terenkripsi AES-256-GCM</span>
+          <h2 style="margin:0;" data-i18n-en="2. Encrypted Private Integration Settings" data-i18n-id="2. Pengaturan Integrasi Privat Terenkripsi">2. Encrypted Private Integration Settings</h2>
+          <span class="badge badge-ok">${SVG_ICONS.shield} <span data-i18n-en="AES-256-GCM Encrypted" data-i18n-id="Terenkripsi AES-256-GCM">AES-256-GCM Encrypted</span></span>
         </div>
-        <p style="margin:0 0 14px;color:var(--muted);">
-          Semua token di sini dienkripsi sebelum disimpan. Nilai yang sudah tersimpan tidak akan pernah ditampilkan ulang secara terbuka. Kosongkan kolom token jika tidak ingin mengubahnya.
+        <p style="margin:0 0 14px;color:var(--muted);" data-i18n-en="All credentials are encrypted with AES-256-GCM before storage and are never sent back in plaintext. Leave secret fields blank to keep existing values." data-i18n-id="Semua token di sini dienkripsi dengan AES-256-GCM sebelum disimpan dan tidak pernah dikirim ulang secara terbuka. Kosongkan kolom token jika tidak ingin mengubahnya.">
+          All credentials are encrypted with AES-256-GCM before storage and are never sent back in plaintext. Leave secret fields blank to keep existing values.
         </p>
         <form method="POST" action="/dashboard/config" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;">
           <div>
             <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
               <label for="tg-token">Telegram Bot Token</label>
-              ${params.vaultView.has_telegram_bot_token ? `<span class="mono" style="color:var(--ok-text);">Tersimpan (${escapeHtmlAttr(params.vaultView.telegram_bot_token_masked)})</span>` : '<span style="color:var(--dim);">Belum diatur</span>'}
+              ${params.vaultView.has_telegram_bot_token ? `<span class="mono" style="color:var(--ok-text);">Saved (${escapeHtmlAttr(params.vaultView.telegram_bot_token_masked)})</span>` : '<span style="color:var(--dim);">Not set</span>'}
             </div>
-            <input id="tg-token" name="telegram_bot_token" class="input-mono" type="password" placeholder="${params.vaultView.has_telegram_bot_token ? '•••••••• (kosongkan jika tetap)' : '123456789:ABC...'}" />
+            <input id="tg-token" name="telegram_bot_token" class="input-mono" type="password" placeholder="${params.vaultView.has_telegram_bot_token ? '•••••••• (leave blank to keep)' : '123456789:ABC...'}" />
           </div>
           <div>
             <label for="tg-chat" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">Telegram Chat ID</label>
@@ -425,53 +465,53 @@ function renderDashboardHtml(params: {
           </div>
           <div>
             <label for="n8n-url" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">n8n Webhook Base URL</label>
-            <input id="n8n-url" name="n8n_webhook_base_url" class="input-mono" type="url" value="${escapeHtmlAttr(params.vaultView.n8n_webhook_base_url)}" placeholder="https://n8n.domainanda.com" />
+            <input id="n8n-url" name="n8n_webhook_base_url" class="input-mono" type="url" value="${escapeHtmlAttr(params.vaultView.n8n_webhook_base_url)}" placeholder="https://n8n.yourdomain.com" />
           </div>
           <div>
             <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
-              <label for="n8n-sec">n8n Webhook Secret (Opsional)</label>
-              ${params.vaultView.has_n8n_webhook_secret ? `<span class="mono" style="color:var(--ok-text);">Tersimpan (${escapeHtmlAttr(params.vaultView.n8n_webhook_secret_masked)})</span>` : '<span style="color:var(--dim);">Opsional</span>'}
+              <label for="n8n-sec">n8n Webhook Secret (Optional)</label>
+              ${params.vaultView.has_n8n_webhook_secret ? `<span class="mono" style="color:var(--ok-text);">Saved (${escapeHtmlAttr(params.vaultView.n8n_webhook_secret_masked)})</span>` : '<span style="color:var(--dim);">Optional</span>'}
             </div>
-            <input id="n8n-sec" name="n8n_webhook_secret" class="input-mono" type="password" placeholder="${params.vaultView.has_n8n_webhook_secret ? '•••••••• (kosongkan jika tetap)' : 'Secret header opsional'}" />
+            <input id="n8n-sec" name="n8n_webhook_secret" class="input-mono" type="password" placeholder="${params.vaultView.has_n8n_webhook_secret ? '•••••••• (leave blank to keep)' : 'Optional secret header'}" />
           </div>
           <div style="grid-column:1 / -1;">
-            <label for="mon-urls" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">Daftar URL Pemantauan Pribadi (pisahkan dengan koma)</label>
-            <input id="mon-urls" name="monitored_urls" class="input-mono" type="text" value="${escapeHtmlAttr(params.vaultView.monitored_urls_csv)}" placeholder="https://websiteku.com, https://api.websiteku.com" />
+            <label for="mon-urls" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);" data-i18n-en="Monitored URLs (comma-separated)" data-i18n-id="Daftar URL Pemantauan Pribadi (pisahkan dengan koma)">Monitored URLs (comma-separated)</label>
+            <input id="mon-urls" name="monitored_urls" class="input-mono" type="text" value="${escapeHtmlAttr(params.vaultView.monitored_urls_csv)}" placeholder="https://mysite.com, https://api.mysite.com" />
           </div>
           <div style="grid-column:1 / -1;display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="submit" class="btn btn-primary">Simpan Konfigurasi</button>
+            <button type="submit" class="btn btn-primary" data-i18n-en="Save Settings" data-i18n-id="Simpan Konfigurasi">Save Settings</button>
           </div>
         </form>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
           <form method="POST" action="/dashboard/config/test-telegram" style="margin:0;">
-            <button type="submit" class="btn">Test Koneksi Telegram</button>
+            <button type="submit" class="btn" data-i18n-en="Test Telegram Connection" data-i18n-id="Test Koneksi Telegram">Test Telegram Connection</button>
           </form>
           <form method="POST" action="/dashboard/config/delete" style="margin:0;">
-            <button type="submit" class="btn" style="color:var(--err-text);">Hapus Konfigurasi</button>
+            <button type="submit" class="btn" style="color:var(--err-text);" data-i18n-en="Delete Settings" data-i18n-id="Hapus Konfigurasi">Delete Settings</button>
           </form>
         </div>
       </section>
 
-      <!-- Kartu 3: Daftar Token Aktif & Log Penggunaan Terbaru -->
+      <!-- Card 3: Active Tokens & Usage Logs -->
       <section class="card">
-        <h2>3. Daftar Token Aktif &amp; Log Penggunaan Terbaru</h2>
+        <h2 data-i18n-en="3. Active Tokens &amp; Recent Usage Logs" data-i18n-id="3. Daftar Token Aktif &amp; Log Penggunaan Terbaru">3. Active Tokens &amp; Recent Usage Logs</h2>
         <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
           <span class="pill">Total Requests: ${usage.total_requests}</span>
           <span class="pill">Public: ${usage.public_requests}</span>
           <span class="pill">Bearer Token: ${usage.bearer_requests}</span>
           <span class="pill">Rate Limited (429): ${usage.rate_limited}</span>
         </div>
-        <h3 style="font-size:13px;color:var(--muted);margin:0 0 8px;">Token Pribadi Anda</h3>
+        <h3 style="font-size:13px;color:var(--muted);margin:0 0 8px;" data-i18n-en="Your Personal Tokens" data-i18n-id="Token Pribadi Anda">Your Personal Tokens</h3>
         <div style="overflow-x:auto;margin-bottom:18px;">
           <table>
-            <thead><tr><th>Label</th><th>Prefix</th><th>Status</th><th>Dibuat</th><th></th></tr></thead>
+            <thead><tr><th>Label</th><th>Prefix</th><th>Status</th><th>Created</th><th></th></tr></thead>
             <tbody>${tokenRows}</tbody>
           </table>
         </div>
-        <h3 style="font-size:13px;color:var(--muted);margin:0 0 8px;">Aktivitas Request Terbaru</h3>
+        <h3 style="font-size:13px;color:var(--muted);margin:0 0 8px;" data-i18n-en="Recent Request Activity" data-i18n-id="Aktivitas Request Terbaru">Recent Request Activity</h3>
         <div style="overflow-x:auto;">
           <table>
-            <thead><tr><th>Waktu</th><th>Method</th><th>Mode</th><th>IP Hash</th><th>Status</th></tr></thead>
+            <thead><tr><th>Timestamp</th><th>Method</th><th>Mode</th><th>IP Hash</th><th>Status</th></tr></thead>
             <tbody>${logRows}</tbody>
           </table>
         </div>
@@ -479,25 +519,14 @@ function renderDashboardHtml(params: {
     </div>
   </div>
   <script>
-    function updateThemeBtn() {
-      var cur = document.documentElement.getAttribute('data-theme') || 'light';
-      document.getElementById('theme-toggle').textContent = cur === 'dark' ? '☀️ Light' : '🌙 Dark';
-    }
-    function toggleTheme() {
-      var cur = document.documentElement.getAttribute('data-theme') || 'light';
-      var next = cur === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
-      localStorage.setItem('mcp-theme', next);
-      updateThemeBtn();
-    }
+    ${I18N_CLIENT_SCRIPT}
     function copyById(id, btn) {
       var el = document.getElementById(id);
       if (navigator.clipboard) navigator.clipboard.writeText(el.value);
-      var old = btn.textContent;
-      btn.textContent = 'Tersalin!';
-      setTimeout(function () { btn.textContent = old; }, 1200);
+      var old = btn.innerHTML;
+      btn.textContent = (document.documentElement.getAttribute('data-lang') === 'id') ? 'Tersalin!' : 'Copied!';
+      setTimeout(function () { btn.innerHTML = old; }, 1200);
     }
-    updateThemeBtn();
   </script>
 </body>
 </html>`;
@@ -515,10 +544,12 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
 
     if (!session) {
       const showAdmin = c.req.query('admin') === '1';
+      const authError = c.req.query('auth_error');
       return c.html(
         renderAuthPage({
           googleUrl: buildSupabaseGoogleLoginUrl(env),
           showAdmin,
+          ...(authError ? { error: authError } : {}),
         }),
       );
     }
@@ -564,8 +595,18 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
 
   router.get('/dashboard/auth/callback', async (c) => {
     const env = getEnv();
-    const accessToken = c.req.query('access_token');
+    const queryErr = c.req.query('error_description') || c.req.query('error');
+    if (queryErr) {
+      return c.html(
+        renderAuthPage({
+          googleUrl: buildSupabaseGoogleLoginUrl(env),
+          error: `Google sign-in failed: ${queryErr}`,
+        }),
+        400,
+      );
+    }
 
+    const accessToken = c.req.query('access_token');
     if (!accessToken) {
       return c.html(renderGoogleCallbackBridgeHtml());
     }
@@ -584,7 +625,7 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
         return c.html(
           renderAuthPage({
             googleUrl: buildSupabaseGoogleLoginUrl(env),
-            error: 'Verifikasi sesi Google gagal. Silakan coba masuk lagi.',
+            error: 'Google session verification failed. Please try signing in again.',
           }),
           401,
         );
@@ -596,7 +637,7 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
         return c.html(
           renderAuthPage({
             googleUrl: buildSupabaseGoogleLoginUrl(env),
-            error: 'Alamat email tidak ditemukan pada akun Google Anda.',
+            error: 'Email address was not returned by your Google account.',
           }),
           400,
         );
@@ -609,7 +650,7 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
       return c.html(
         renderAuthPage({
           googleUrl: buildSupabaseGoogleLoginUrl(env),
-          error: `Gagal memverifikasi login Google: ${err instanceof Error ? err.message : String(err)}`,
+          error: `Failed to verify Google sign-in: ${err instanceof Error ? err.message : String(err)}`,
         }),
         502,
       );
@@ -636,7 +677,7 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
       return c.html(
         renderAuthPage({
           googleUrl: buildSupabaseGoogleLoginUrl(env),
-          error: 'Email dan kata sandi wajib diisi.',
+          error: 'Email and password are required.',
         }),
         400,
       );
@@ -660,7 +701,7 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
         return c.html(
           renderAuthPage({
             googleUrl: buildSupabaseGoogleLoginUrl(env),
-            error: 'Email atau kata sandi salah.',
+            error: 'Invalid email or password.',
           }),
           401,
         );
@@ -672,7 +713,7 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
       return c.html(
         renderAuthPage({
           googleUrl: buildSupabaseGoogleLoginUrl(env),
-          error: `Gagal masuk: ${err instanceof Error ? err.message : String(err)}`,
+          error: `Sign in failed: ${err instanceof Error ? err.message : String(err)}`,
         }),
         502,
       );
@@ -689,7 +730,7 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
       return c.html(
         renderAuthPage({
           googleUrl: buildSupabaseGoogleLoginUrl(env),
-          error: 'Email valid dan kata sandi minimal 6 karakter wajib diisi.',
+          error: 'Valid email and password (minimum 6 characters) are required.',
         }),
         400,
       );
@@ -711,7 +752,7 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
         return c.html(
           renderAuthPage({
             googleUrl: buildSupabaseGoogleLoginUrl(env),
-            error: `Registrasi gagal: ${txt}`,
+            error: `Registration failed: ${txt}`,
           }),
           400,
         );
@@ -719,14 +760,14 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
       return c.html(
         renderAuthPage({
           googleUrl: buildSupabaseGoogleLoginUrl(env),
-          notice: 'Akun berhasil dibuat. Silakan masuk dengan email dan kata sandi Anda.',
+          notice: 'Account created successfully. Please sign in with your email and password.',
         }),
       );
     } catch (err) {
       return c.html(
         renderAuthPage({
           googleUrl: buildSupabaseGoogleLoginUrl(env),
-          error: `Gagal mendaftar: ${err instanceof Error ? err.message : String(err)}`,
+          error: `Registration failed: ${err instanceof Error ? err.message : String(err)}`,
         }),
         502,
       );
@@ -792,7 +833,7 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
     setCookie(
       c,
       CONFIG_NOTICE_COOKIE,
-      'Konfigurasi berhasil dienkripsi dan disimpan.',
+      'Settings encrypted and saved successfully.',
       cookieOpts(env, 60),
     );
     return c.redirect('/dashboard', 302);
@@ -814,7 +855,7 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
       setCookie(
         c,
         CONFIG_NOTICE_COOKIE,
-        'Gagal tes Telegram: Telegram Bot Token dan Chat ID belum diisi.',
+        'Telegram test failed: Telegram Bot Token and Chat ID are not configured.',
         cookieOpts(env, 60),
       );
       return c.redirect('/dashboard', 302);
@@ -822,22 +863,22 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
 
     try {
       await sendTelegramMessage({
-        title: 'Tes Koneksi Personal MCP Hub',
-        bodyHtml: `Koneksi Telegram untuk akun <code>${escapeHtmlAttr(session.email)}</code> berhasil!`,
+        title: 'Personal MCP Hub Connection Test',
+        bodyHtml: `Telegram connection for <code>${escapeHtmlAttr(session.email)}</code> succeeded!`,
         botToken: cfg.telegram_bot_token,
         chatId: cfg.telegram_chat_id,
       });
       setCookie(
         c,
         CONFIG_NOTICE_COOKIE,
-        'Pesan tes berhasil dikirim ke Telegram Anda.',
+        'Test message sent to your Telegram successfully.',
         cookieOpts(env, 60),
       );
     } catch (err) {
       setCookie(
         c,
         CONFIG_NOTICE_COOKIE,
-        `Gagal mengirim tes Telegram: ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to send Telegram test: ${err instanceof Error ? err.message : String(err)}`,
         cookieOpts(env, 60),
       );
     }
@@ -862,7 +903,7 @@ export function createDashboardRouter(): Hono<{ Bindings: HttpBindings }> {
       return c.json({ deleted: true });
     }
 
-    setCookie(c, CONFIG_NOTICE_COOKIE, 'Konfigurasi privat Anda telah dihapus.', cookieOpts(env, 60));
+    setCookie(c, CONFIG_NOTICE_COOKIE, 'Your private settings have been deleted.', cookieOpts(env, 60));
     return c.redirect('/dashboard', 302);
   });
 

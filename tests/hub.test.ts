@@ -241,10 +241,12 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
     assert.equal(res.status, 200);
     const html = await res.text();
     assert.ok(html.includes('Personal MCP Hub'));
-    assert.ok(html.includes('Salin URL MCP'));
-    assert.ok(html.includes('Untuk Pengguna Umum / Web AI'));
-    assert.ok(html.includes('Untuk Developer / CLI &amp; IDE'));
+    assert.ok(html.includes('Copy MCP URL'));
+    assert.ok(html.includes('For General Users / Web AI'));
+    assert.ok(html.includes('For Developers / CLI &amp; IDE'));
     assert.ok(html.includes('toggleTheme()'));
+    assert.ok(html.includes('toggleLang()'));
+    assert.ok(html.includes('data-i18n-id'));
     assert.ok(html.includes('<details class="tech-details">'));
     assert.ok(html.includes('query_curated_tech_feed'));
     assert.ok(html.includes('fetch_clean_web'));
@@ -323,19 +325,23 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
     const loginPage = await fetch(`${baseUrl}/dashboard`);
     assert.equal(loginPage.status, 200);
     const loginHtml = await loginPage.text();
-    assert.ok(loginHtml.includes('Masuk dengan Google'));
-    assert.ok(loginHtml.includes('Masuk dengan Email'));
-    assert.ok(loginHtml.includes('Daftar Akun Baru'));
+    assert.ok(loginHtml.includes('Continue with Google'));
+    assert.ok(loginHtml.includes('Sign In with Email'));
+    assert.ok(loginHtml.includes('Create Account'));
+    assert.ok(loginHtml.includes('data-i18n-id'));
     assert.ok(loginHtml.includes('/dashboard/auth/login'));
     assert.ok(loginHtml.includes('/dashboard/auth/register'));
     assert.ok(!loginHtml.includes('MCP_SECRET_TOKEN'));
     assert.ok(!loginHtml.includes('Supabase Auth'));
     assert.ok(!loginHtml.includes('Passkey'));
 
+    const callbackError = await fetch(`${baseUrl}/dashboard/auth/callback?error_description=access_denied`);
+    assert.equal(callbackError.status, 400);
+
     const adminLoginPage = await fetch(`${baseUrl}/dashboard?admin=1`);
     assert.equal(adminLoginPage.status, 200);
     const adminHtml = await adminLoginPage.text();
-    assert.ok(adminHtml.includes('Akses Pengelola'));
+    assert.ok(adminHtml.includes('Owner Access'));
 
     // Test Google OAuth callback (/dashboard/auth/callback)
     const originalFetch = globalThis.fetch;
