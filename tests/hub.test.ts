@@ -798,6 +798,82 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
     assert.ok(refreshed.access_token);
   });
 
+  it('allows public connector client_ids (e.g. Gemini Ov23li...) and Personal Access Token on /oauth/authorize', async () => {
+    const extClientId = 'Ov23li3STFfJ1f9sR51D';
+    const redirectUri = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-test';
+    const codeVerifier = 'public-connector-pkce-verifier-1234567890abcdef';
+    const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+    const state = 'gemini-state-xyz';
+
+    // 1. GET /oauth/authorize succeeds without unauthorized_client
+    const authPage = await fetch(
+      `${baseUrl}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(extClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256&state=${encodeURIComponent(state)}`,
+    );
+    assert.equal(authPage.status, 200);
+    const html = await authPage.text();
+    assert.ok(html.includes('Authorize Personal MCP Hub'));
+    assert.ok(html.includes('Personal Access Token'));
+
+    // 2. POST /oauth/authorize with a user's Personal Access Token
+    const { createPersonalAccessToken } = await import('../src/oauth.js');
+    const userPat = createPersonalAccessToken('public-user@example.com', process.env.MCP_SECRET_TOKEN!);
+    const approveRes = await fetch(`${baseUrl}/oauth/authorize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      redirect: 'manual',
+      body: new URLSearchParams({
+        client_id: extClientId,
+        redirect_uri: redirectUri,
+        state,
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        scope: 'mcp:tools',
+        admin_token: userPat,
+      }),
+    });
+    assert.equal(approveRes.status, 302);
+    const location = approveRes.headers.get('location')!;
+    const code = new URL(location).searchParams.get('code')!;
+    assert.ok(code);
+
+    // 3. Exchange code as a public PKCE client (no client_secret)
+    const tokenRes = await fetch(`${baseUrl}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: extClientId,
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: codeVerifier,
+      }),
+    });
+    assert.equal(tokenRes.status, 200);
+    const tokenData = (await tokenRes.json()) as { access_token: string };
+    assert.ok(tokenData.access_token);
+
+    // 4. Verify the issued OAuth access_token works on /mcp
+    const mcpRes = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${tokenData.access_token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'gemini-web', version: '1.0.0' },
+        },
+      }),
+    });
+    assert.equal(mcpRes.status, 200);
+  });
+
   it('initializes MCP session and lists all 8 registered tools (without trigger_db_backup)', async () => {
     const initRes = await fetch(`${baseUrl}/mcp`, {
       method: 'POST',

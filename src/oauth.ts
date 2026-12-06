@@ -1,12 +1,14 @@
 import crypto from 'node:crypto';
 import type { HttpBindings } from '@hono/node-server';
 import { Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import { type EnvConfig, getEnv } from './config/env.js';
 import { getDatabase } from './services/db.js';
 
 interface AuthCodePayload {
   typ: 'auth_code';
   client_id: string;
+  sub?: string;
   redirect_uri: string;
   code_challenge?: string;
   code_challenge_method?: string;
@@ -17,6 +19,7 @@ interface AuthCodePayload {
 interface AccessTokenPayload {
   typ: 'access';
   client_id: string;
+  sub?: string;
   scope?: string;
   exp: number;
 }
@@ -24,6 +27,7 @@ interface AccessTokenPayload {
 interface RefreshTokenPayload {
   typ: 'refresh';
   client_id: string;
+  sub?: string;
   scope?: string;
   exp: number;
 }
@@ -103,13 +107,9 @@ function deriveDynamicClientSecret(clientId: string, secret: string): string {
   return crypto.createHmac('sha256', secret).update(`dcr:${clientId}`).digest('base64url');
 }
 
-function isAllowedClientId(clientId: string, env: EnvConfig): boolean {
-  if (!clientId) return false;
-  if (clientId.startsWith('dyn_')) return true;
-  if (env.MCP_OAUTH_CLIENT_ID) {
-    return timingSafeEqualStr(clientId, env.MCP_OAUTH_CLIENT_ID);
-  }
-  return true;
+function isAllowedClientId(clientId: string, _env: EnvConfig): boolean {
+  // Public PKCE / OAuth 2.1 clients (including Gemini Connected Apps, Claude Web, and DCR dyn_* clients)
+  return Boolean(clientId && clientId.trim().length > 0);
 }
 
 function validateClientCredentials(
@@ -241,7 +241,7 @@ export async function resolveBearerAuthContext(
     'access',
   );
   if (oauthPayload) {
-    return { valid: true, userId: oauthPayload.client_id };
+    return { valid: true, userId: oauthPayload.sub || oauthPayload.client_id };
   }
 
   return { valid: false, userId: null };
@@ -262,24 +262,63 @@ function renderAuthorizeHtml(params: {
   codeChallenge: string;
   codeChallengeMethod: string;
   scope: string;
+  signedInEmail?: string;
   error?: string;
 }): string {
   const errorBanner = params.error
-    ? `<div style="background:#fee2e2;color:#991b1b;padding:10px 12px;border-radius:6px;margin-bottom:16px;font-size:14px;">${escapeHtmlAttr(params.error)}</div>`
+    ? `<div style="background:rgba(220,38,38,0.1);border:1px solid rgba(220,38,38,0.3);color:#dc2626;padding:10px 12px;border-radius:8px;margin-bottom:16px;font-size:13px;">${escapeHtmlAttr(params.error)}</div>`
     : '';
 
+  const authSection = params.signedInEmail
+    ? `
+      <div style="background:rgba(22,163,74,0.1);border:1px solid rgba(22,163,74,0.3);color:#15803d;padding:10px 12px;border-radius:8px;margin-bottom:16px;font-size:13px;">
+        <span data-i18n-en="Signed in as" data-i18n-id="Masuk sebagai">Signed in as</span>
+        <strong>${escapeHtmlAttr(params.signedInEmail)}</strong>
+      </div>
+      <button type="submit" style="width:100%;padding:11px 16px;border:none;border-radius:8px;background:#2563eb;color:#ffffff;font-size:14px;font-weight:600;cursor:pointer;" data-i18n-en="Approve &amp; Connect" data-i18n-id="Setujui &amp; Hubungkan">Approve &amp; Connect</button>
+    `
+    : `
+      <a href="/dashboard" target="_blank" rel="noopener noreferrer" style="display:flex;align-items:center;justify-content:center;gap:8px;width:100%;box-sizing:border-box;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);text-decoration:none;font-size:13px;font-weight:600;margin-bottom:12px;" data-i18n-en="Open Dashboard to Sign In (Google / Email) ↗" data-i18n-id="Buka Dashboard untuk Login (Google / Email) ↗">Open Dashboard to Sign In (Google / Email) ↗</a>
+      <p style="margin:0 0 12px;font-size:12px;color:var(--muted);line-height:1.5;" data-i18n-en="Sign in on the Dashboard first and refresh this page, or paste your Personal Access Token below:" data-i18n-id="Login di Dashboard terlebih dahulu lalu refresh halaman ini, atau tempel Personal Access Token Anda di bawah:">Sign in on the Dashboard first and refresh this page, or paste your Personal Access Token below:</p>
+      <label for="admin_token" style="display:block;font-size:13px;font-weight:600;margin-bottom:6px;color:var(--text);" data-i18n-en="Personal Access Token" data-i18n-id="Personal Access Token">Personal Access Token</label>
+      <input
+        id="admin_token"
+        name="admin_token"
+        type="password"
+        required
+        autocomplete="current-password"
+        placeholder="Paste your token from /dashboard"
+        style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px;margin-bottom:16px;"
+      />
+      <button type="submit" style="width:100%;padding:11px 16px;border:none;border-radius:8px;background:#2563eb;color:#ffffff;font-size:14px;font-weight:600;cursor:pointer;" data-i18n-en="Approve &amp; Continue" data-i18n-id="Setujui &amp; Lanjutkan">Approve &amp; Continue</button>
+    `;
+
   return `<!DOCTYPE html>
-<html lang="id">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Otorisasi Personal MCP Hub</title>
+  <title>Authorize Personal MCP Hub</title>
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <style>
+    :root, [data-theme="light"] { --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569; --border: #cbd5e1; }
+    [data-theme="dark"] { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --border: #334155; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }
+  </style>
 </head>
-<body style="font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px;">
-  <div style="background:#1e293b;border:1px solid #334155;border-radius:12px;max-width:420px;width:100%;padding:24px;box-shadow:0 10px 30px rgba(0,0,0,0.4);">
-    <h1 style="margin:0 0 8px;font-size:20px;color:#f8fafc;">Otorisasi Personal MCP Hub</h1>
-    <p style="margin:0 0 18px;font-size:14px;color:#94a3b8;line-height:1.5;">
-      Aplikasi <strong>${escapeHtmlAttr(params.clientId)}</strong> meminta izin akses ke MCP Hub Anda.
+<body>
+  <div style="background:var(--card);border:1px solid var(--border);border-radius:12px;max-width:440px;width:100%;padding:24px;box-shadow:0 10px 30px rgba(0,0,0,0.08);">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <img src="/icon.png" alt="MCP" width="28" height="28" style="border-radius:6px;" />
+        <h1 style="margin:0;font-size:18px;color:var(--text);" data-i18n-en="Authorize Personal MCP Hub" data-i18n-id="Otorisasi Personal MCP Hub">Authorize Personal MCP Hub</h1>
+      </div>
+      <button type="button" onclick="toggleLang()" id="lang-btn" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;">ID</button>
+    </div>
+    <p style="margin:0 0 18px;font-size:14px;color:var(--muted);line-height:1.5;">
+      <span data-i18n-en="Application" data-i18n-id="Aplikasi">Application</span>
+      <strong style="color:var(--text);">${escapeHtmlAttr(params.clientId)}</strong>
+      <span data-i18n-en="is requesting access to your MCP Hub tools." data-i18n-id="meminta izin akses ke tools MCP Hub Anda.">is requesting access to your MCP Hub tools.</span>
     </p>
     ${errorBanner}
     <form method="POST" action="/oauth/authorize">
@@ -289,27 +328,32 @@ function renderAuthorizeHtml(params: {
       <input type="hidden" name="code_challenge" value="${escapeHtmlAttr(params.codeChallenge)}" />
       <input type="hidden" name="code_challenge_method" value="${escapeHtmlAttr(params.codeChallengeMethod)}" />
       <input type="hidden" name="scope" value="${escapeHtmlAttr(params.scope)}" />
-
-      <label for="admin_token" style="display:block;font-size:13px;font-weight:600;margin-bottom:6px;color:#cbd5e1;">
-        Passphrase Admin (MCP_SECRET_TOKEN)
-      </label>
-      <input
-        id="admin_token"
-        name="admin_token"
-        type="password"
-        required
-        autocomplete="current-password"
-        placeholder="Masukkan MCP_SECRET_TOKEN"
-        style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:14px;margin-bottom:16px;"
-      />
-      <button
-        type="submit"
-        style="width:100%;padding:11px 16px;border:none;border-radius:8px;background:#2563eb;color:#ffffff;font-size:14px;font-weight:600;cursor:pointer;"
-      >
-        Setujui &amp; Lanjutkan
-      </button>
+      ${authSection}
     </form>
   </div>
+  <script>
+    (function() {
+      var t = localStorage.getItem('mcp-theme') || 'light';
+      document.documentElement.setAttribute('data-theme', t);
+      var lang = localStorage.getItem('mcp-lang') || 'en';
+      applyLang(lang);
+    })();
+    function applyLang(lang) {
+      document.documentElement.lang = lang;
+      var els = document.querySelectorAll('[data-i18n-en]');
+      for (var i = 0; i < els.length; i++) {
+        var val = els[i].getAttribute(lang === 'id' ? 'data-i18n-id' : 'data-i18n-en');
+        if (val) els[i].textContent = val;
+      }
+      var btn = document.getElementById('lang-btn');
+      if (btn) btn.textContent = lang === 'id' ? 'EN' : 'ID';
+    }
+    function toggleLang() {
+      var next = (document.documentElement.lang || 'en') === 'id' ? 'en' : 'id';
+      localStorage.setItem('mcp-lang', next);
+      applyLang(next);
+    }
+  </script>
 </body>
 </html>`;
 }
@@ -431,6 +475,11 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
       return c.json({ error: 'invalid_request', error_description: 'Only S256 PKCE is supported' }, 400);
     }
 
+    const sessionCookie = getCookie(c, 'mcp_dash_session') ?? '';
+    const session = sessionCookie
+      ? verifyDashboardSessionToken(sessionCookie, env.MCP_SECRET_TOKEN)
+      : null;
+
     return c.html(
       renderAuthorizeHtml({
         clientId,
@@ -439,11 +488,12 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
         codeChallenge,
         codeChallengeMethod,
         scope,
+        signedInEmail: session?.email,
       }),
     );
   });
 
-  // 5. POST /oauth/authorize — Verifikasi admin passphrase & terbitkan authorization_code
+  // 5. POST /oauth/authorize — Verifikasi session user, Personal Access Token, atau admin passphrase
   router.post('/oauth/authorize', async (c) => {
     const env = getEnv();
     const contentType = c.req.header('content-type') ?? '';
@@ -464,13 +514,39 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
     const codeChallenge = form.code_challenge ?? '';
     const codeChallengeMethod = form.code_challenge_method ?? '';
     const scope = form.scope ?? 'mcp:tools';
-    const adminToken = form.admin_token ?? '';
+    const adminToken = (form.admin_token ?? '').trim();
 
     if (!isAllowedClientId(clientId, env)) {
       return c.json({ error: 'unauthorized_client' }, 400);
     }
 
-    if (!adminToken || !timingSafeEqualStr(adminToken, env.MCP_SECRET_TOKEN)) {
+    const sessionCookie = getCookie(c, 'mcp_dash_session') ?? '';
+    const session = sessionCookie
+      ? verifyDashboardSessionToken(sessionCookie, env.MCP_SECRET_TOKEN)
+      : null;
+
+    let authorizedSub: string | null = null;
+    if (adminToken) {
+      if (timingSafeEqualStr(adminToken, env.MCP_SECRET_TOKEN)) {
+        authorizedSub = 'admin@mcp.nour.web.id';
+      } else {
+        const personalPayload = verifySignedToken<PersonalTokenPayload>(
+          adminToken,
+          env.MCP_SECRET_TOKEN,
+          'personal',
+        );
+        if (personalPayload) {
+          const revoked = await getDatabase().isTokenRevoked(hashToken(adminToken));
+          if (!revoked) {
+            authorizedSub = personalPayload.sub;
+          }
+        }
+      }
+    } else if (session) {
+      authorizedSub = session.email;
+    }
+
+    if (!authorizedSub) {
       return c.html(
         renderAuthorizeHtml({
           clientId,
@@ -479,7 +555,8 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
           codeChallenge,
           codeChallengeMethod,
           scope,
-          error: 'Passphrase admin (MCP_SECRET_TOKEN) tidak valid.',
+          signedInEmail: session?.email,
+          error: 'Invalid token. Please sign in at /dashboard or enter a valid Personal Access Token.',
         }),
         403,
       );
@@ -497,6 +574,7 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
       {
         typ: 'auth_code',
         client_id: clientId,
+        sub: authorizedSub,
         redirect_uri: redirectUri,
         ...(codeChallenge ? { code_challenge: codeChallenge } : {}),
         ...(codeChallengeMethod ? { code_challenge_method: codeChallengeMethod } : {}),
@@ -576,6 +654,7 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
         {
           typ: 'access',
           client_id: clientId,
+          ...(payload.sub ? { sub: payload.sub } : {}),
           scope: payload.scope,
           exp: now + ACCESS_TOKEN_TTL_SEC,
         },
@@ -585,6 +664,7 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
         {
           typ: 'refresh',
           client_id: clientId,
+          ...(payload.sub ? { sub: payload.sub } : {}),
           scope: payload.scope,
           exp: now + REFRESH_TOKEN_TTL_SEC,
         },
@@ -627,6 +707,7 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
         {
           typ: 'access',
           client_id: effectiveClientId,
+          ...(payload.sub ? { sub: payload.sub } : {}),
           scope: payload.scope,
           exp: now + ACCESS_TOKEN_TTL_SEC,
         },
@@ -636,6 +717,7 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
         {
           typ: 'refresh',
           client_id: effectiveClientId,
+          ...(payload.sub ? { sub: payload.sub } : {}),
           scope: payload.scope,
           exp: now + REFRESH_TOKEN_TTL_SEC,
         },
