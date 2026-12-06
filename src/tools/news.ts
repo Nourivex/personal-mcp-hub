@@ -171,7 +171,7 @@ async function extractWithJinaReader(url: string): Promise<string> {
   return await res.text();
 }
 
-export function registerNewsTools(server: McpServer): void {
+export function registerPrivateNewsTools(server: McpServer): void {
   server.tool(
     'check_news_history',
     'Mengambil daftar berita atau topik yang sudah dikirim dalam N hari terakhir agar AI tidak mengirimkan informasi duplikat.',
@@ -201,6 +201,9 @@ export function registerNewsTools(server: McpServer): void {
       };
     },
   );
+}
+
+export function registerPublicNewsTools(server: McpServer): void {
 
   server.tool(
     'query_curated_tech_feed',
@@ -301,4 +304,9 @@ export function registerNewsTools(server: McpServer): void {
       };
     },
   );
+}
+
+export function registerNewsTools(server: McpServer): void {
+  registerPublicNewsTools(server);
+  registerPrivateNewsTools(server);
 }

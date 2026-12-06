@@ -2,6 +2,7 @@ import tls from 'node:tls';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { getEnv } from '../config/env.js';
+import { getUserVaultConfig } from '../services/vault.js';
 
 interface SslInfo {
   valid: boolean;
@@ -102,19 +103,24 @@ async function checkSingleTarget(targetUrl: string): Promise<HealthCheckResult> 
   };
 }
 
-export function registerInfraTools(server: McpServer): void {
+export function registerPublicInfraTools(server: McpServer, userId: string | null = null): void {
   server.tool(
     'check_services_health',
-    'Memeriksa status HTTP, waktu respons (ms), dan validitas sertifikat SSL dari daftar layanan web/API milik pengguna.',
+    'Memeriksa status HTTP, waktu respons (ms), dan validitas sertifikat SSL dari daftar layanan web/API.',
     {
       targets: z
         .array(z.string().url())
         .optional()
-        .describe('Daftar URL target; jika kosong menggunakan MONITORED_URLS dari .env'),
+        .describe('Daftar URL target; jika kosong menggunakan MONITORED_URLS dari profil /dashboard Anda'),
     },
     async ({ targets }) => {
       const env = getEnv();
-      const urls = targets && targets.length > 0 ? targets : env.MONITORED_URLS;
+      let urls = targets && targets.length > 0 ? targets : [];
+
+      if (urls.length === 0 && userId) {
+        const cfg = await getUserVaultConfig(userId, env);
+        urls = cfg?.monitored_urls ?? [];
+      }
 
       if (urls.length === 0) {
         return {
@@ -123,7 +129,7 @@ export function registerInfraTools(server: McpServer): void {
               type: 'text',
               text: JSON.stringify({
                 checked: 0,
-                message: 'No targets provided and MONITORED_URLS is empty.',
+                message: `Tidak ada URL target. Berikan parameter targets secara langsung atau atur MONITORED_URLS di ${env.PUBLIC_BASE_URL}/dashboard.`,
                 results: [],
               }),
             },
@@ -151,27 +157,48 @@ export function registerInfraTools(server: McpServer): void {
       };
     },
   );
+}
 
+export function registerPrivateInfraTools(server: McpServer, userId: string | null = null): void {
   server.tool(
     'trigger_n8n_webhook',
-    'Mengirimkan payload JSON terstruktur ke webhook n8n untuk memicu alur kerja lanjutan.',
+    'Mengirimkan payload JSON terstruktur ke webhook n8n menggunakan konfigurasi terenkripsi dari /dashboard.',
     {
       webhook_path: z.string().min(1).describe('Path/ID webhook n8n yang terdaftar'),
       payload: z.record(z.any()).describe('Payload JSON yang dikirim ke webhook'),
     },
     async ({ webhook_path, payload }) => {
       const env = getEnv();
-      const base = env.N8N_BASE_URL.replace(/\/$/, '');
+      const cfg = await getUserVaultConfig(userId, env);
+      if (!cfg?.n8n_webhook_base_url) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Konfigurasi n8n (N8N_WEBHOOK_BASE_URL) belum diisi untuk akun Anda. Silakan atur di ${env.PUBLIC_BASE_URL}/dashboard terlebih dahulu.`,
+            },
+          ],
+        };
+      }
+
+      const base = cfg.n8n_webhook_base_url.replace(/\/$/, '');
       const cleanPath = webhook_path.replace(/^\/+/, '');
-      const targetUrl = cleanPath.startsWith('http://') || cleanPath.startsWith('https://')
-        ? cleanPath
-        : cleanPath.startsWith('webhook/')
-          ? `${base}/${cleanPath}`
-          : `${base}/webhook/${cleanPath}`;
+      const targetUrl =
+        cleanPath.startsWith('http://') || cleanPath.startsWith('https://')
+          ? cleanPath
+          : cleanPath.startsWith('webhook/')
+            ? `${base}/${cleanPath}`
+            : `${base}/webhook/${cleanPath}`;
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (cfg.n8n_webhook_secret) {
+        headers['X-Webhook-Secret'] = cfg.n8n_webhook_secret;
+      }
 
       const res = await fetch(targetUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(15_000),
       });
@@ -203,4 +230,9 @@ export function registerInfraTools(server: McpServer): void {
       };
     },
   );
+}
+
+export function registerInfraTools(server: McpServer): void {
+  registerPublicInfraTools(server);
+  registerPrivateInfraTools(server);
 }

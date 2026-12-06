@@ -12,6 +12,8 @@ services:
         sync: false
       - key: MCP_SECRET_TOKEN
         sync: false
+      - key: CONFIG_ENCRYPTION_KEY
+        sync: false
       - key: MCP_OAUTH_CLIENT_ID
         sync: false
       - key: MCP_OAUTH_CLIENT_SECRET
@@ -24,8 +26,14 @@ services:
         sync: false
       - key: SUPABASE_URL
         sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
+      - key: MCP_RATE_LIMIT_MAX
+        value: "60"
+      - key: MCP_RATE_LIMIT_WINDOW_MS
+        value: "60000"
       - key: N8N_BASE_URL
         sync: false
       - key: MONITORED_URLS

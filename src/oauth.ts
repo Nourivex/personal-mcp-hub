@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { HttpBindings } from '@hono/node-server';
 import { Hono } from 'hono';
 import { type EnvConfig, getEnv } from './config/env.js';
+import { getDatabase } from './services/db.js';
 
 interface AuthCodePayload {
   typ: 'auth_code';
@@ -27,11 +28,34 @@ interface RefreshTokenPayload {
   exp: number;
 }
 
-type SignedPayload = AuthCodePayload | AccessTokenPayload | RefreshTokenPayload;
+interface PersonalTokenPayload {
+  typ: 'personal';
+  sub: string;
+  jti: string;
+  iat: number;
+  exp: number;
+}
+
+interface DashboardSessionPayload {
+  typ: 'dash_session';
+  sub: string;
+  role: 'admin' | 'user';
+  login_at: string;
+  exp: number;
+}
+
+type SignedPayload =
+  | AuthCodePayload
+  | AccessTokenPayload
+  | RefreshTokenPayload
+  | PersonalTokenPayload
+  | DashboardSessionPayload;
 
 const AUTH_CODE_TTL_SEC = 300; // 5 menit
 const ACCESS_TOKEN_TTL_SEC = 86400; // 24 jam
 const REFRESH_TOKEN_TTL_SEC = 30 * 86400; // 30 hari
+const PERSONAL_TOKEN_TTL_SEC = 90 * 86400; // 90 hari
+const DASH_SESSION_TTL_SEC = 7 * 86400; // 7 hari
 
 export function timingSafeEqualStr(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
@@ -116,16 +140,114 @@ function validateClientCredentials(
   return true;
 }
 
+export function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function createPersonalAccessToken(email: string, secret: string): string {
+  const now = Math.floor(Date.now() / 1000);
+  return signToken(
+    {
+      typ: 'personal',
+      sub: email,
+      jti: crypto.randomUUID(),
+      iat: now,
+      exp: now + PERSONAL_TOKEN_TTL_SEC,
+    },
+    secret,
+  );
+}
+
+export function createDashboardSessionToken(
+  email: string,
+  role: 'admin' | 'user',
+  secret: string,
+): string {
+  const now = Math.floor(Date.now() / 1000);
+  return signToken(
+    {
+      typ: 'dash_session',
+      sub: email,
+      role,
+      login_at: new Date().toISOString(),
+      exp: now + DASH_SESSION_TTL_SEC,
+    },
+    secret,
+  );
+}
+
+export function verifyDashboardSessionToken(
+  token: string,
+  secret: string,
+): { email: string; role: 'admin' | 'user'; loginAt: string } | null {
+  const payload = verifySignedToken<DashboardSessionPayload>(token, secret, 'dash_session');
+  if (!payload) return null;
+  return { email: payload.sub, role: payload.role, loginAt: payload.login_at };
+}
+
 export function verifyBearerToken(token: string, env: EnvConfig): boolean {
   if (!token) return false;
   if (timingSafeEqualStr(token, env.MCP_SECRET_TOKEN)) {
     return true;
   }
-  const payload = verifySignedToken<AccessTokenPayload>(token, env.MCP_SECRET_TOKEN, 'access');
-  return payload !== null;
+  const oauthPayload = verifySignedToken<AccessTokenPayload>(
+    token,
+    env.MCP_SECRET_TOKEN,
+    'access',
+  );
+  if (oauthPayload !== null) {
+    return true;
+  }
+  const personalPayload = verifySignedToken<PersonalTokenPayload>(
+    token,
+    env.MCP_SECRET_TOKEN,
+    'personal',
+  );
+  return personalPayload !== null;
 }
 
-function escapeHtmlAttr(value: string): string {
+export async function verifyBearerTokenWithRevocation(
+  token: string,
+  env: EnvConfig,
+): Promise<boolean> {
+  const ctx = await resolveBearerAuthContext(token, env);
+  return ctx.valid;
+}
+
+export async function resolveBearerAuthContext(
+  token: string,
+  env: EnvConfig,
+): Promise<{ valid: boolean; userId: string | null }> {
+  if (!token) return { valid: false, userId: null };
+
+  if (timingSafeEqualStr(token, env.MCP_SECRET_TOKEN)) {
+    return { valid: true, userId: 'admin@mcp.nour.web.id' };
+  }
+
+  const personalPayload = verifySignedToken<PersonalTokenPayload>(
+    token,
+    env.MCP_SECRET_TOKEN,
+    'personal',
+  );
+  if (personalPayload) {
+    const revoked = await getDatabase().isTokenRevoked(hashToken(token));
+    if (revoked) return { valid: false, userId: null };
+    return { valid: true, userId: personalPayload.sub };
+  }
+
+  const oauthPayload = verifySignedToken<AccessTokenPayload>(
+    token,
+    env.MCP_SECRET_TOKEN,
+    'access',
+  );
+  if (oauthPayload) {
+    return { valid: true, userId: oauthPayload.client_id };
+  }
+
+  return { valid: false, userId: null };
+}
+
+export function escapeHtmlAttr(value: string): string {
   return value
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')

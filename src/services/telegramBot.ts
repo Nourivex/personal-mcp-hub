@@ -96,9 +96,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function callTelegramApi<T>(method: string, init: RequestInit): Promise<T> {
+async function callTelegramApi<T>(
+  method: string,
+  init: RequestInit,
+  botTokenOverride?: string,
+): Promise<T> {
   const env = getEnv();
-  const url = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`;
+  const token = botTokenOverride ?? env.TELEGRAM_BOT_TOKEN;
+  const url = `https://api.telegram.org/bot${token}/${method}`;
   let lastError: Error | null = null;
 
   for (let attempt = 1; attempt <= TELEGRAM_MAX_RETRIES; attempt++) {
@@ -171,6 +176,7 @@ export interface SendTelegramOptions {
   bodyHtml: string;
   disablePreview?: boolean;
   chatId?: string;
+  botToken?: string;
 }
 
 export interface TelegramSendResult {
@@ -192,16 +198,20 @@ export async function sendTelegramMessage(
   const messageIds: number[] = [];
 
   for (const chunk of chunks) {
-    const result = await callTelegramApi<{ message_id: number }>('sendMessage', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: targetChatId,
-        text: chunk,
-        parse_mode: 'HTML',
-        disable_web_page_preview: options.disablePreview ?? true,
-      }),
-    });
+    const result = await callTelegramApi<{ message_id: number }>(
+      'sendMessage',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: targetChatId,
+          text: chunk,
+          parse_mode: 'HTML',
+          disable_web_page_preview: options.disablePreview ?? true,
+        }),
+      },
+      options.botToken,
+    );
 
     messageIds.push(result.message_id);
   }
@@ -218,6 +228,7 @@ export interface SendTelegramPhotoOptions {
   caption?: string;
   disableNotification?: boolean;
   chatId?: string;
+  botToken?: string;
 }
 
 export async function sendTelegramPhoto(
@@ -246,22 +257,30 @@ export async function sendTelegramPhoto(
       form.append('disable_notification', 'true');
     }
 
-    return callTelegramApi<{ message_id: number }>('sendPhoto', {
-      method: 'POST',
-      body: form,
-    });
+    return callTelegramApi<{ message_id: number }>(
+      'sendPhoto',
+      {
+        method: 'POST',
+        body: form,
+      },
+      options.botToken,
+    );
   }
 
-  return callTelegramApi<{ message_id: number }>('sendPhoto', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: targetChatId,
-      photo: options.photoUrl,
-      ...(sanitizedCaption ? { caption: sanitizedCaption, parse_mode: 'HTML' } : {}),
-      disable_notification: disableNotification,
-    }),
-  });
+  return callTelegramApi<{ message_id: number }>(
+    'sendPhoto',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: targetChatId,
+        photo: options.photoUrl,
+        ...(sanitizedCaption ? { caption: sanitizedCaption, parse_mode: 'HTML' } : {}),
+        disable_notification: disableNotification,
+      }),
+    },
+    options.botToken,
+  );
 }
 
 export interface SendTelegramDocumentOptions {
@@ -271,6 +290,7 @@ export interface SendTelegramDocumentOptions {
   caption?: string;
   disableNotification?: boolean;
   chatId?: string;
+  botToken?: string;
 }
 
 export async function sendTelegramDocument(
@@ -304,10 +324,14 @@ export async function sendTelegramDocument(
     form.append('disable_notification', 'true');
   }
 
-  return callTelegramApi<{ message_id: number }>('sendDocument', {
-    method: 'POST',
-    body: form,
-  });
+  return callTelegramApi<{ message_id: number }>(
+    'sendDocument',
+    {
+      method: 'POST',
+      body: form,
+    },
+    options.botToken,
+  );
 }
 
 export interface TelegramUpdatePayload {

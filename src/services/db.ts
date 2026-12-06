@@ -27,6 +27,19 @@ export interface ProjectBlueprintRow {
   created_at: string;
 }
 
+export interface PersonalTokenRow {
+  id: number;
+  user_email: string;
+  label: string;
+  token_hash: string;
+  token_prefix: string;
+  is_revoked: boolean;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+const revokedTokenHashes = new Set<string>();
+
 export function hashUrl(url: string): string {
   return crypto.createHash('sha256').update(url.trim()).digest('hex');
 }
@@ -180,6 +193,119 @@ export class McpDatabase {
     }
 
     return data as ProjectBlueprintRow;
+  }
+
+  async createPersonalTokenRecord(entry: {
+    user_email: string;
+    label: string;
+    token_hash: string;
+    token_prefix: string;
+  }): Promise<PersonalTokenRow> {
+    const { data, error } = await this.supabase
+      .from('mcp_personal_tokens')
+      .insert(entry)
+      .select('*')
+      .single();
+
+    if (error) {
+      throw new Error(`Supabase createPersonalTokenRecord error: ${error.message}`);
+    }
+    return data as PersonalTokenRow;
+  }
+
+  async listPersonalTokens(userEmail: string): Promise<PersonalTokenRow[]> {
+    const { data, error } = await this.supabase
+      .from('mcp_personal_tokens')
+      .select('*')
+      .eq('user_email', userEmail)
+      .order('created_at', { ascending: false })
+      .limit(20);
+
+    if (error) {
+      throw new Error(`Supabase listPersonalTokens error: ${error.message}`);
+    }
+    return (data ?? []) as PersonalTokenRow[];
+  }
+
+  async revokePersonalToken(id: number, userEmail: string): Promise<boolean> {
+    const { data, error } = await this.supabase
+      .from('mcp_personal_tokens')
+      .update({ is_revoked: true })
+      .eq('id', id)
+      .eq('user_email', userEmail)
+      .select('token_hash');
+
+    if (error) {
+      throw new Error(`Supabase revokePersonalToken error: ${error.message}`);
+    }
+    for (const row of (data ?? []) as Array<{ token_hash: string }>) {
+      if (row.token_hash) revokedTokenHashes.add(row.token_hash);
+    }
+    return (data?.length ?? 0) > 0;
+  }
+
+  async isTokenRevoked(tokenHash: string): Promise<boolean> {
+    if (revokedTokenHashes.has(tokenHash)) {
+      return true;
+    }
+    try {
+      const { data, error } = await this.supabase
+        .from('mcp_personal_tokens')
+        .select('is_revoked')
+        .eq('token_hash', tokenHash)
+        .limit(1);
+
+      if (error || !data || data.length === 0) return false;
+      const revoked = Boolean((data[0] as { is_revoked?: boolean }).is_revoked);
+      if (revoked) revokedTokenHashes.add(tokenHash);
+      return revoked;
+    } catch {
+      return false;
+    }
+  }
+
+  async upsertUserConfig(userId: string, encryptedPayload: string): Promise<void> {
+    const { error } = await this.supabase
+      .from('mcp_user_configs')
+      .upsert(
+        {
+          user_id: userId,
+          encrypted_payload: encryptedPayload,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' },
+      );
+
+    if (error) {
+      throw new Error(`Supabase upsertUserConfig error: ${error.message}`);
+    }
+  }
+
+  async getUserConfigEncrypted(userId: string): Promise<string | null> {
+    const { data, error } = await this.supabase
+      .from('mcp_user_configs')
+      .select('encrypted_payload')
+      .eq('user_id', userId)
+      .limit(1);
+
+    if (error) {
+      throw new Error(`Supabase getUserConfigEncrypted error: ${error.message}`);
+    }
+    const row = data?.[0] as { encrypted_payload?: string } | undefined;
+    return row?.encrypted_payload ?? null;
+  }
+
+  async deleteUserConfig(userId: string): Promise<boolean> {
+    const { data, error } = await this.supabase
+      .from('mcp_user_configs')
+      .delete()
+      .eq('user_id', userId)
+      .select('id');
+
+    if (error) {
+      throw new Error(`Supabase deleteUserConfig error: ${error.message}`);
+    }
+    return (data?.length ?? 0) > 0;
   }
 }
 

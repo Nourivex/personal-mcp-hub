@@ -15,6 +15,7 @@ const envSchema = z.object({
       return trimmed.replace(/\/+$/, '');
     }),
   MCP_SECRET_TOKEN: z.string().min(16, 'MCP_SECRET_TOKEN must be at least 16 characters'),
+  CONFIG_ENCRYPTION_KEY: z.string().optional().default(''),
   MCP_OAUTH_CLIENT_ID: z.string().optional().default(''),
   MCP_OAUTH_CLIENT_SECRET: z.string().optional().default(''),
 
@@ -25,7 +26,12 @@ const envSchema = z.object({
 
   // Supabase (PostgreSQL) — gunakan Service Role Key di server agar bebas hambatan RLS
   SUPABASE_URL: z.string().url('SUPABASE_URL must be a valid URL'),
+  SUPABASE_ANON_KEY: z.string().optional().default(''),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1, 'SUPABASE_SERVICE_ROLE_KEY is required'),
+
+  // Public Rate Limiting
+  MCP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
+  MCP_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
 
   // Infrastructure & Monitoring
   N8N_BASE_URL: z.string().url().default('http://n8n:5678'),

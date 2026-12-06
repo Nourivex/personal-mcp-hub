@@ -1,16 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import type { HttpBindings } from '@hono/node-server';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
+import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import type { Context } from 'hono';
 import { createMcpServer } from './server.js';
 
-export type AppContext = Context<{ Bindings: HttpBindings }>;
+export type AppContext = Context<{
+  Bindings: HttpBindings;
+  Variables: { isAuthenticated: boolean; userId: string | null };
+}>;
 
 const sessions = new Map<string, StreamableHTTPServerTransport>();
+const sseSessions = new Map<string, SSEServerTransport>();
 
-export async function handleMcpPost(c: AppContext): Promise<Response> {
+export async function handleMcpPost(
+  c: AppContext,
+  isAuthenticated = false,
+  userId: string | null = null,
+): Promise<Response> {
   const sessionId = c.req.header('mcp-session-id');
   let body: unknown;
 
@@ -47,7 +56,7 @@ export async function handleMcpPost(c: AppContext): Promise<Response> {
       }
     };
 
-    const mcpServer = createMcpServer();
+    const mcpServer = createMcpServer({ isAuthenticated, userId });
     await mcpServer.connect(transport);
   } else {
     return c.json(
@@ -99,9 +108,48 @@ export async function handleMcpSessionRequest(c: AppContext): Promise<Response> 
   return RESPONSE_ALREADY_SENT;
 }
 
+export async function handleSseConnect(
+  c: AppContext,
+  isAuthenticated = false,
+  userId: string | null = null,
+): Promise<Response> {
+  const transport = new SSEServerTransport('/messages', c.env.outgoing);
+  sseSessions.set(transport.sessionId, transport);
+
+  transport.onclose = () => {
+    sseSessions.delete(transport.sessionId);
+  };
+
+  const mcpServer = createMcpServer({ isAuthenticated, userId });
+  await mcpServer.connect(transport);
+  return RESPONSE_ALREADY_SENT;
+}
+
+export async function handleSseMessage(c: AppContext): Promise<Response> {
+  const sessionId = c.req.query('sessionId');
+  if (!sessionId || !sseSessions.has(sessionId)) {
+    return c.json({ error: 'Invalid or missing sessionId query parameter' }, 400);
+  }
+
+  const transport = sseSessions.get(sessionId)!;
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'Invalid JSON body' }, 400);
+  }
+
+  await transport.handlePostMessage(c.env.incoming, c.env.outgoing, body);
+  return RESPONSE_ALREADY_SENT;
+}
+
 export async function closeAllMcpSessions(): Promise<void> {
   for (const transport of sessions.values()) {
-    await transport.close();
+    await transport.close().catch(() => {});
   }
   sessions.clear();
+  for (const sse of sseSessions.values()) {
+    await sse.close().catch(() => {});
+  }
+  sseSessions.clear();
 }

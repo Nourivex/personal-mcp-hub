@@ -1,16 +1,37 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { getEnv } from '../config/env.js';
 import { getDatabase } from '../services/db.js';
 import {
   sendTelegramDocument,
   sendTelegramMessage,
   sendTelegramPhoto,
 } from '../services/telegramBot.js';
+import { getUserVaultConfig } from '../services/vault.js';
 
-export function registerTelegramTools(server: McpServer): void {
+async function resolveUserTelegramCredentials(userId: string | null): Promise<
+  | { ok: true; botToken: string; chatId: string }
+  | { ok: false; errorText: string }
+> {
+  const env = getEnv();
+  const cfg = await getUserVaultConfig(userId, env);
+  if (!cfg?.telegram_bot_token || !cfg?.telegram_chat_id) {
+    return {
+      ok: false,
+      errorText: `Konfigurasi Telegram Bot (TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID) belum diisi untuk akun Anda. Silakan lengkapi di ${env.PUBLIC_BASE_URL}/dashboard terlebih dahulu.`,
+    };
+  }
+  return {
+    ok: true,
+    botToken: cfg.telegram_bot_token,
+    chatId: cfg.telegram_chat_id,
+  };
+}
+
+export function registerTelegramTools(server: McpServer, userId: string | null = null): void {
   server.tool(
     'send_telegram_digest',
-    'Mengirim pesan, ringkasan berita, atau notifikasi langsung ke Telegram pribadi pengguna dengan HTML escaping aman dan auto-chunking (4000 karakter). Jika menyertakan news_items, URL otomatis dicatat ke sent_news_history.',
+    'Mengirim pesan, ringkasan berita, atau notifikasi langsung ke Telegram pengguna menggunakan konfigurasi terenkripsi dari /dashboard.',
     {
       title: z.string().min(1).describe('Judul utama pesan (diformat tebal)'),
       body_html: z
@@ -36,10 +57,20 @@ export function registerTelegramTools(server: McpServer): void {
         .describe('Daftar berita yang dikirim untuk dicatat ke riwayat anti-duplikasi'),
     },
     async ({ title, body_html, category, disable_preview, news_items }) => {
+      const creds = await resolveUserTelegramCredentials(userId);
+      if (!creds.ok) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: creds.errorText }],
+        };
+      }
+
       const result = await sendTelegramMessage({
         title,
         bodyHtml: body_html,
         disablePreview: disable_preview,
+        botToken: creds.botToken,
+        chatId: creds.chatId,
       });
 
       let recordedNewsCount = 0;
@@ -95,6 +126,14 @@ export function registerTelegramTools(server: McpServer): void {
         .describe('Tandai pesan yang diambil sebagai sudah dibaca'),
     },
     async ({ unread_only, limit, mark_as_read }) => {
+      const creds = await resolveUserTelegramCredentials(userId);
+      if (!creds.ok) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: creds.errorText }],
+        };
+      }
+
       const db = getDatabase();
       const messages = await db.getTelegramInboxMessages({
         unreadOnly: unread_only,
@@ -122,7 +161,7 @@ export function registerTelegramTools(server: McpServer): void {
 
   server.tool(
     'send_telegram_photo',
-    'Mengirim gambar (dari URL atau base64) ke Telegram pribadi pengguna dengan caption HTML opsional.',
+    'Mengirim gambar (dari URL atau base64) ke Telegram pengguna menggunakan konfigurasi terenkripsi dari /dashboard.',
     {
       photo_url: z.string().url().optional().describe('URL gambar publik yang akan dikirim'),
       base64_data: z.string().min(1).optional().describe('Data gambar dalam format base64 (atau data URI)'),
@@ -145,11 +184,21 @@ export function registerTelegramTools(server: McpServer): void {
         };
       }
 
+      const creds = await resolveUserTelegramCredentials(userId);
+      if (!creds.ok) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: creds.errorText }],
+        };
+      }
+
       const result = await sendTelegramPhoto({
         photoUrl: photo_url,
         base64Data: base64_data,
         caption,
         disableNotification: disable_notification,
+        botToken: creds.botToken,
+        chatId: creds.chatId,
       });
 
       return {
@@ -172,7 +221,7 @@ export function registerTelegramTools(server: McpServer): void {
 
   server.tool(
     'send_telegram_document',
-    'Mengirim file dokumen/kode (dari string teks atau base64) ke Telegram pribadi pengguna.',
+    'Mengirim file dokumen/kode (dari string teks atau base64) ke Telegram pengguna menggunakan konfigurasi terenkripsi dari /dashboard.',
     {
       filename: z.string().min(1).describe('Nama file beserta ekstensi, misal script.py atau report.md'),
       content: z.string().optional().describe('Isi file berupa teks atau kode'),
@@ -192,11 +241,21 @@ export function registerTelegramTools(server: McpServer): void {
         };
       }
 
+      const creds = await resolveUserTelegramCredentials(userId);
+      if (!creds.ok) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: creds.errorText }],
+        };
+      }
+
       const result = await sendTelegramDocument({
         filename,
         content,
         base64Data: base64_data,
         caption,
+        botToken: creds.botToken,
+        chatId: creds.chatId,
       });
 
       return {

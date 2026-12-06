@@ -1,36 +1,71 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { type HttpBindings, serve } from '@hono/node-server';
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
+import { cors } from 'hono/cors';
 import { getEnv } from './config/env.js';
+import { createDashboardRouter } from './dashboard.js';
 import {
   closeAllMcpSessions,
   handleMcpPost,
   handleMcpSessionRequest,
+  handleSseConnect,
+  handleSseMessage,
 } from './mcp/transport.js';
-import { createOAuthRouter, timingSafeEqualStr, verifyBearerToken } from './oauth.js';
+import {
+  createOAuthRouter,
+  resolveBearerAuthContext,
+  timingSafeEqualStr,
+} from './oauth.js';
+import { renderPublicHomePage } from './publicPage.js';
 import { initDatabase, resetDatabaseInstance } from './services/db.js';
+import { recordMcpUsage } from './services/publicCatalog.js';
+import { extractClientIp, hashIp, mcpRateLimiter } from './services/rateLimit.js';
 import {
   handleTelegramWebhookUpdate,
   type TelegramUpdatePayload,
 } from './services/telegramBot.js';
 
+type AppEnv = {
+  Bindings: HttpBindings;
+  Variables: {
+    isAuthenticated: boolean;
+    userId: string | null;
+  };
+};
+
 export function createApp() {
   const env = getEnv();
   const db = initDatabase(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
 
-  const app = new Hono<{ Bindings: HttpBindings }>();
+  const app = new Hono<AppEnv>();
 
-  // 1. Public health check (terbuka untuk Render & UptimeRobot)
+  app.use(
+    '*',
+    cors({
+      origin: '*',
+      allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+      allowHeaders: ['Content-Type', 'Authorization', 'mcp-session-id', 'MCP-Protocol-Version'],
+      exposeHeaders: ['mcp-session-id', 'WWW-Authenticate', 'X-RateLimit-Limit', 'X-RateLimit-Remaining'],
+    }),
+  );
+
+  // 1. Public Profile & Documentation Homepage
+  app.get('/', (c) => {
+    return c.html(renderPublicHomePage(env));
+  });
+
+  // 2. Public health check (terbuka untuk Render & UptimeRobot)
   app.get('/health', (c) => {
     return c.json({
       status: 'ok',
       service: 'personal-mcp-hub',
+      mode: 'public-gateway',
       timestamp: new Date().toISOString(),
     });
   });
 
-  // 1b. Public static icon & favicon endpoints (tanpa Bearer/OAuth token)
+  // 3. Public static icon & favicon endpoints
   const publicDir = path.resolve(import.meta.dirname, '..', 'public');
   const servePublicAsset = async (
     filename: string,
@@ -43,6 +78,7 @@ export function createApp() {
         headers: {
           'Content-Type': contentType,
           'Cache-Control': 'public, max-age=86400',
+          'Access-Control-Allow-Origin': '*',
         },
       });
     } catch {
@@ -52,38 +88,89 @@ export function createApp() {
 
   app.get('/icon.png', () => servePublicAsset('icon.png', 'image/png'));
   app.get('/icon.svg', () => servePublicAsset('icon.svg', 'image/svg+xml'));
-  app.get('/favicon.ico', () => servePublicAsset('icon.png', 'image/png'));
+  app.get('/favicon.ico', () => servePublicAsset('favicon.ico', 'image/x-icon'));
   app.get('/apple-touch-icon.png', () => servePublicAsset('icon.png', 'image/png'));
 
-  // 2. OAuth 2.1 Discovery & Endpoints (RFC 9728, RFC 8414, RFC 7591, Authorize & Token)
+  // 4. OAuth 2.1 Discovery & Dashboard Routes
   app.route('/', createOAuthRouter());
+  app.route('/', createDashboardRouter());
 
-  // 3. Bearer Token Auth Middleware for /mcp (mendukung MCP_SECRET_TOKEN langsung & OAuth access_token)
-  app.use('/mcp', async (c, next) => {
+  // 5. Rate Limiting + Optional Bearer Auth Middleware for /mcp, /sse, /messages
+  const mcpGuard: MiddlewareHandler<AppEnv> = async (c, next) => {
+    const ip = extractClientIp(c.req.raw.headers);
+    const ipHash = hashIp(ip);
+    const rl = mcpRateLimiter.check(ip, env.MCP_RATE_LIMIT_MAX, env.MCP_RATE_LIMIT_WINDOW_MS);
+
+    c.header('X-RateLimit-Limit', String(rl.limit));
+    c.header('X-RateLimit-Remaining', String(rl.remaining));
+    c.header('X-RateLimit-Reset', String(Math.ceil(rl.resetAt / 1000)));
+    if (c.env?.outgoing && !c.env.outgoing.headersSent) {
+      c.env.outgoing.setHeader('X-RateLimit-Limit', String(rl.limit));
+      c.env.outgoing.setHeader('X-RateLimit-Remaining', String(rl.remaining));
+      c.env.outgoing.setHeader('X-RateLimit-Reset', String(Math.ceil(rl.resetAt / 1000)));
+    }
+
+    if (!rl.allowed) {
+      c.header('Retry-After', String(rl.retryAfterSeconds));
+      recordMcpUsage({
+        timestamp: new Date().toISOString(),
+        method: `${c.req.method} ${c.req.path}`,
+        auth_mode: 'public',
+        ip_hash: ipHash,
+        status_code: 429,
+      });
+      return c.json(
+        {
+          error: 'Too Many Requests: Rate limit exceeded',
+          retry_after_seconds: rl.retryAfterSeconds,
+        },
+        429,
+      );
+    }
+
     const authHeader = c.req.header('authorization') ?? '';
-    const prefix = 'Bearer ';
-    const wwwAuthenticate = `Bearer resource_metadata="${env.PUBLIC_BASE_URL}/.well-known/oauth-protected-resource"`;
+    let isAuthenticated = false;
+    let userId: string | null = null;
 
-    if (!authHeader.startsWith(prefix)) {
-      c.header('WWW-Authenticate', wwwAuthenticate);
-      return c.json({ error: 'Unauthorized: Missing Bearer token' }, 401);
+    if (authHeader.length > 0) {
+      const prefix = 'Bearer ';
+      if (!authHeader.startsWith(prefix)) {
+        return c.json({ error: 'Unauthorized: Invalid Authorization header format' }, 401);
+      }
+      const token = authHeader.slice(prefix.length).trim();
+      const authCtx = await resolveBearerAuthContext(token, env);
+      if (!authCtx.valid) {
+        return c.json({ error: 'Unauthorized: Invalid or revoked token' }, 401);
+      }
+      isAuthenticated = true;
+      userId = authCtx.userId;
     }
 
-    const token = authHeader.slice(prefix.length).trim();
-    if (!verifyBearerToken(token, env)) {
-      c.header('WWW-Authenticate', wwwAuthenticate);
-      return c.json({ error: 'Unauthorized: Invalid or expired token' }, 401);
-    }
-
+    c.set('isAuthenticated', isAuthenticated);
+    c.set('userId', userId);
     await next();
-  });
 
-  // 4. MCP Streamable HTTP endpoints
-  app.post('/mcp', handleMcpPost);
+    recordMcpUsage({
+      timestamp: new Date().toISOString(),
+      method: `${c.req.method} ${c.req.path}`,
+      auth_mode: isAuthenticated ? 'bearer' : 'public',
+      ip_hash: ipHash,
+      status_code: c.res.status || 200,
+    });
+  };
+
+  app.use('/mcp', mcpGuard);
+  app.use('/sse', mcpGuard);
+  app.use('/messages', mcpGuard);
+
+  // 6. Public & Optional-Auth MCP Endpoints (Streamable HTTP + Legacy SSE)
+  app.post('/mcp', (c) => handleMcpPost(c, c.get('isAuthenticated'), c.get('userId')));
   app.get('/mcp', handleMcpSessionRequest);
   app.delete('/mcp', handleMcpSessionRequest);
+  app.get('/sse', (c) => handleSseConnect(c, c.get('isAuthenticated'), c.get('userId')));
+  app.post('/messages', handleSseMessage);
 
-  // 5. Telegram Webhook endpoint
+  // 7. Telegram Webhook endpoint
   app.post('/webhook/telegram/:secret', async (c) => {
     const pathSecret = c.req.param('secret');
     const headerSecret = c.req.header('x-telegram-bot-api-secret-token') ?? '';
@@ -121,7 +208,7 @@ if (isMain && process.env.NODE_ENV !== 'test') {
     (info) => {
       console.log(`[Personal MCP Hub] Listening on http://0.0.0.0:${info.port}`);
       console.log(`[Personal MCP Hub] Public Base URL: ${env.PUBLIC_BASE_URL}`);
-      console.log('[Personal MCP Hub] Storage: Supabase PostgreSQL (stateless mode)');
+      console.log('[Personal MCP Hub] Mode: Public Zero-Friction MCP + Optional Bearer Auth');
     },
   );
 

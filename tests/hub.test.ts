@@ -8,6 +8,7 @@ process.env.NODE_ENV = 'test';
 process.env.PORT = '3000';
 process.env.PUBLIC_BASE_URL = 'https://mcp.nour.web.id';
 process.env.MCP_SECRET_TOKEN = 'test-secret-token-0123456789abcdef';
+process.env.CONFIG_ENCRYPTION_KEY = 'test-vault-master-key-0123456789abcdef';
 process.env.MCP_OAUTH_CLIENT_ID = 'gemini-test-client';
 process.env.MCP_OAUTH_CLIENT_SECRET = 'gemini-test-secret';
 process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN';
@@ -25,12 +26,15 @@ function createMockSupabaseClient(): SupabaseClient {
     mcp_sent_news_history: [],
     mcp_telegram_inbox: [],
     mcp_project_blueprints: [],
+    mcp_personal_tokens: [],
+    mcp_usage_logs: [],
+    mcp_user_configs: [],
   };
   let nextId = 1;
 
   function from(tableName: string) {
     const store = tables[tableName] ?? (tables[tableName] = []);
-    let operation: 'select' | 'insert' | 'upsert' | 'update' = 'select';
+    let operation: 'select' | 'insert' | 'upsert' | 'update' | 'delete' = 'select';
     let payload: Row | Row[] | null = null;
     let conflictKey: string | null = null;
     let ignoreDuplicates = false;
@@ -89,6 +93,17 @@ function createMockSupabaseClient(): SupabaseClient {
         return { data: matched, error: null };
       }
 
+      if (operation === 'delete') {
+        const matched: Row[] = [];
+        for (let i = store.length - 1; i >= 0; i--) {
+          if (filters.every((fn) => fn(store[i]!))) {
+            matched.push(store[i]!);
+            store.splice(i, 1);
+          }
+        }
+        return { data: matched, error: null };
+      }
+
       // select
       let result = store.filter((r) => filters.every((fn) => fn(r)));
       if (orderBy) {
@@ -125,6 +140,10 @@ function createMockSupabaseClient(): SupabaseClient {
       update(vals: Row) {
         operation = 'update';
         payload = vals;
+        return builder;
+      },
+      delete() {
+        operation = 'delete';
         return builder;
       },
       eq(col: string, val: unknown) {
@@ -217,18 +236,317 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
     assert.equal(data.status, 'ok');
   });
 
-  it('rejects /mcp without Bearer token and returns WWW-Authenticate header', async () => {
-    const res = await fetch(`${baseUrl}/mcp`, {
+  it('serves public profile & documentation page on GET / without authentication', async () => {
+    const res = await fetch(`${baseUrl}/`);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.ok(html.includes('Personal MCP Hub'));
+    assert.ok(html.includes('query_curated_tech_feed'));
+    assert.ok(html.includes('fetch_clean_web'));
+    assert.ok(html.includes('check_services_health'));
+    assert.ok(html.includes('Gemini CLI'));
+    assert.ok(html.includes('Claude Code'));
+    assert.ok(html.includes('Cursor'));
+    assert.ok(html.includes('/icon.png'));
+  });
+
+  it('allows zero-friction unauthenticated /mcp for public tools only, and rejects invalid Bearer tokens', async () => {
+    // 1. Invalid Bearer token returns 401
+    const badRes = await fetch(`${baseUrl}/mcp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer invalid-token-xyz',
+      },
       body: JSON.stringify({ jsonrpc: '2.0', method: 'initialize', id: 1 }),
     });
-    assert.equal(res.status, 401);
-    const wwwAuth = res.headers.get('www-authenticate');
-    assert.equal(
-      wwwAuth,
-      'Bearer resource_metadata="https://mcp.nour.web.id/.well-known/oauth-protected-resource"',
+    assert.equal(badRes.status, 401);
+
+    // 2. No Authorization header succeeds (public zero-friction)
+    const initRes = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'public-cli', version: '1.0.0' },
+        },
+      }),
+    });
+    assert.equal(initRes.status, 200);
+    assert.ok(initRes.headers.get('x-ratelimit-limit'));
+    const sid = initRes.headers.get('mcp-session-id')!;
+    assert.ok(sid);
+
+    await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'mcp-session-id': sid,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    });
+
+    const listRes = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'mcp-session-id': sid,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    });
+    assert.equal(listRes.status, 200);
+    const raw = await listRes.text();
+    assert.ok(raw.includes('query_curated_tech_feed'));
+    assert.ok(raw.includes('fetch_clean_web'));
+    assert.ok(raw.includes('check_services_health'));
+    // Private tools must NOT be exposed to unauthenticated public sessions
+    assert.ok(!raw.includes('send_telegram_digest'));
+    assert.ok(!raw.includes('trigger_n8n_webhook'));
+  });
+
+  it('supports /dashboard login, Personal Access Token generation, usage, and revocation', async () => {
+    const loginPage = await fetch(`${baseUrl}/dashboard`);
+    assert.equal(loginPage.status, 200);
+    const loginHtml = await loginPage.text();
+    assert.ok(loginHtml.includes('/dashboard/auth/login'));
+    assert.ok(loginHtml.includes('/dashboard/auth/register'));
+
+    const loginRes = await fetch(`${baseUrl}/dashboard/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        email: 'affif@nour.web.id',
+        password: process.env.MCP_SECRET_TOKEN!,
+      }),
+      redirect: 'manual',
+    });
+    assert.equal(loginRes.status, 302);
+    const sessionCookie = loginRes.headers.getSetCookie().find((c) => c.startsWith('mcp_pub_session='));
+    assert.ok(sessionCookie);
+    const cookiePair = sessionCookie.split(';')[0]!;
+
+    // Generate personal token
+    const createTokRes = await fetch(`${baseUrl}/dashboard/tokens`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ label: 'cursor-test' }),
+    });
+    assert.equal(createTokRes.status, 201);
+    const tokData = (await createTokRes.json()) as { token: string; record: { id: number } };
+    assert.ok(tokData.token.length > 20);
+
+    // Token works on /mcp
+    const mcpOk = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${tokData.token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'personal-token-client', version: '1.0.0' },
+        },
+      }),
+    });
+    assert.equal(mcpOk.status, 200);
+
+    // Revoke token -> /mcp rejects with 401
+    const revokeRes = await fetch(`${baseUrl}/dashboard/tokens/${tokData.record.id}/revoke`, {
+      method: 'POST',
+      headers: { Cookie: cookiePair, Accept: 'application/json' },
+    });
+    assert.equal(revokeRes.status, 200);
+
+    const mcpRevoked = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tokData.token}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    });
+    assert.equal(mcpRevoked.status, 401);
+  });
+
+  it('enforces per-IP rate limiting on /mcp', async () => {
+    const { IpRateLimiter } = await import('../src/services/rateLimit.js');
+    const limiter = new IpRateLimiter();
+    assert.equal(limiter.check('1.2.3.4', 2, 60_000).allowed, true);
+    assert.equal(limiter.check('1.2.3.4', 2, 60_000).allowed, true);
+    const blocked = limiter.check('1.2.3.4', 2, 60_000);
+    assert.equal(blocked.allowed, false);
+    assert.ok(blocked.retryAfterSeconds >= 1);
+    // Different IP is isolated
+    assert.equal(limiter.check('5.6.7.8', 2, 60_000).allowed, true);
+  });
+
+  it('encrypts user configs with AES-256-GCM, masks secrets in /dashboard, and isolates per-user MCP execution', async () => {
+    const { encryptSecret, decryptSecret, maskSecret } = await import('../src/services/vault.js');
+    const { createDashboardSessionToken, createPersonalAccessToken } = await import(
+      '../src/oauth.js'
     );
+
+    // 1. AES-256-GCM round-trip & random IV
+    const ct1 = encryptSecret('secret-abc-1234', process.env.CONFIG_ENCRYPTION_KEY!);
+    const ct2 = encryptSecret('secret-abc-1234', process.env.CONFIG_ENCRYPTION_KEY!);
+    assert.notEqual(ct1, ct2, 'Random IV must produce distinct ciphertexts');
+    assert.ok(!ct1.includes('secret-abc-1234'));
+    assert.equal(decryptSecret(ct1, process.env.CONFIG_ENCRYPTION_KEY!), 'secret-abc-1234');
+    assert.equal(maskSecret('99999:USER_A_BOT_1234'), '••••••••1234');
+
+    // 2. Save config for User A via /dashboard/config
+    const sessionA = createDashboardSessionToken(
+      'user-a@example.com',
+      'user',
+      process.env.MCP_SECRET_TOKEN!,
+    );
+    const cookieA = `mcp_pub_session=${sessionA}`;
+    const saveRes = await fetch(`${baseUrl}/dashboard/config`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookieA,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        telegram_bot_token: '99999:USER_A_BOT_1234',
+        telegram_chat_id: '111222333',
+        n8n_webhook_base_url: 'https://n8n-a.example.com',
+        n8n_webhook_secret: 'n8n-secret-9876',
+        monitored_urls: 'https://a.example.com',
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+    const saveData = (await saveRes.json()) as {
+      saved: boolean;
+      view: { telegram_bot_token_masked: string; n8n_webhook_secret_masked: string };
+    };
+    assert.equal(saveData.saved, true);
+    assert.equal(saveData.view.telegram_bot_token_masked, '••••••••1234');
+    assert.equal(saveData.view.n8n_webhook_secret_masked, '••••••••9876');
+
+    // 3. Verify /dashboard HTML NEVER exposes plaintext secrets
+    const dashHtmlRes = await fetch(`${baseUrl}/dashboard`, { headers: { Cookie: cookieA } });
+    const dashHtml = await dashHtmlRes.text();
+    assert.ok(dashHtml.includes('••••••••1234'));
+    assert.ok(!dashHtml.includes('99999:USER_A_BOT_1234'));
+    assert.ok(!dashHtml.includes('n8n-secret-9876'));
+
+    // 4. Verify encrypted payload in DB is not plaintext
+    const encryptedStored = await getDatabase().getUserConfigEncrypted('user-a@example.com');
+    assert.ok(encryptedStored?.startsWith('v1:'));
+    assert.ok(!encryptedStored!.includes('USER_A_BOT_1234'));
+
+    // 5. User A executes send_telegram_digest -> uses User A's bot token & chat_id
+    const tokenA = createPersonalAccessToken('user-a@example.com', process.env.MCP_SECRET_TOKEN!);
+    const tokenB = createPersonalAccessToken('user-b@example.com', process.env.MCP_SECRET_TOKEN!);
+
+    const originalFetch = globalThis.fetch;
+    let calledTelegramUrl = '';
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = String(input);
+      if (urlStr.includes('api.telegram.org')) {
+        calledTelegramUrl = urlStr;
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 555 } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      const callTool = async (bearer: string, toolName: string, args: Record<string, unknown>) => {
+        const headers = {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: `Bearer ${bearer}`,
+        };
+        const init = await originalFetch(`${baseUrl}/mcp`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              clientInfo: { name: 'vault-test', version: '1.0.0' },
+            },
+          }),
+        });
+        const sid = init.headers.get('mcp-session-id')!;
+        await originalFetch(`${baseUrl}/mcp`, {
+          method: 'POST',
+          headers: { ...headers, 'mcp-session-id': sid },
+          body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+        });
+        const res = await originalFetch(`${baseUrl}/mcp`, {
+          method: 'POST',
+          headers: { ...headers, 'mcp-session-id': sid },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'tools/call',
+            params: { name: toolName, arguments: args },
+          }),
+        });
+        return res.text();
+      };
+
+      const resA = await callTool(tokenA, 'send_telegram_digest', {
+        title: 'Hi A',
+        body_html: 'Test',
+      });
+      assert.ok(resA.includes('"status": "sent"') || resA.includes('\\"status\\": \\"sent\\"'));
+      assert.ok(calledTelegramUrl.includes('99999:USER_A_BOT_1234'));
+
+      // 6. User B (unconfigured) gets friendly error directing to /dashboard, NOT User A or admin credentials
+      calledTelegramUrl = '';
+      const resB = await callTool(tokenB, 'send_telegram_digest', {
+        title: 'Hi B',
+        body_html: 'Test',
+      });
+      assert.equal(calledTelegramUrl, '', 'User B must never trigger Telegram without own config');
+      assert.ok(resB.includes('/dashboard'));
+
+      const resBN8n = await callTool(tokenB, 'trigger_n8n_webhook', {
+        webhook_path: 'hook',
+        payload: {},
+      });
+      assert.ok(resBN8n.includes('/dashboard'));
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // 7. Delete User A's config
+    const delRes = await fetch(`${baseUrl}/dashboard/config/delete`, {
+      method: 'POST',
+      headers: { Cookie: cookieA, Accept: 'application/json' },
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(await getDatabase().getUserConfigEncrypted('user-a@example.com'), null);
   });
 
   it('serves RFC 9728 and RFC 8414 OAuth discovery metadata', async () => {
@@ -278,7 +596,7 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
 
     const favRes = await fetch(`${baseUrl}/favicon.ico`);
     assert.equal(favRes.status, 200);
-    assert.equal(favRes.headers.get('content-type'), 'image/png');
+    assert.equal(favRes.headers.get('content-type'), 'image/x-icon');
 
     const appleRes = await fetch(`${baseUrl}/apple-touch-icon.png`);
     assert.equal(appleRes.status, 200);

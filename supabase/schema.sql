@@ -37,7 +37,40 @@ CREATE TABLE IF NOT EXISTS mcp_project_blueprints (
 CREATE INDEX IF NOT EXISTS idx_mcp_project_blueprints_slug
     ON mcp_project_blueprints (slug, version DESC);
 
+CREATE TABLE IF NOT EXISTS mcp_personal_tokens (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_email text NOT NULL,
+    label text NOT NULL,
+    token_hash text UNIQUE NOT NULL,
+    token_prefix text NOT NULL,
+    is_revoked boolean DEFAULT false,
+    created_at timestamptz DEFAULT now(),
+    last_used_at timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS idx_mcp_personal_tokens_user
+    ON mcp_personal_tokens (user_email, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS mcp_usage_logs (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    method text NOT NULL,
+    auth_mode text NOT NULL,
+    ip_hash text NOT NULL,
+    status_code int NOT NULL,
+    created_at timestamptz DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS mcp_user_configs (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id text UNIQUE NOT NULL,
+    encrypted_payload text NOT NULL,
+    updated_at timestamptz DEFAULT now()
+);
+
 -- Aktifkan RLS tanpa policy anon agar tertutup dari akses publik web portofolio
 ALTER TABLE mcp_sent_news_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mcp_telegram_inbox ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mcp_project_blueprints ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mcp_personal_tokens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mcp_usage_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mcp_user_configs ENABLE ROW LEVEL SECURITY;
