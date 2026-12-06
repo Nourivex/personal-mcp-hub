@@ -852,8 +852,16 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
     const tokenData = (await tokenRes.json()) as { access_token: string };
     assert.ok(tokenData.access_token);
 
-    // 4. Verify the issued OAuth access_token works on /mcp
-    const mcpRes = await fetch(`${baseUrl}/mcp`, {
+    // 4. Verify /mcp/oauth triggers 401 + WWW-Authenticate without token, and 200 with issued OAuth access_token
+    const unauthOAuthMcp = await fetch(`${baseUrl}/mcp/oauth`, { method: 'POST' });
+    assert.equal(unauthOAuthMcp.status, 401);
+    assert.ok(
+      (unauthOAuthMcp.headers.get('www-authenticate') ?? '').includes(
+        '/.well-known/oauth-protected-resource/mcp/oauth',
+      ),
+    );
+
+    const mcpRes = await fetch(`${baseUrl}/mcp/oauth`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

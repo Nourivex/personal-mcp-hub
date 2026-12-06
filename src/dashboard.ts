@@ -426,10 +426,17 @@ function renderDashboardHtml(params: {
         </p>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;align-items:end;">
           <div>
-            <label style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:4px;" data-i18n-en="MCP Server URL" data-i18n-id="URL Server MCP">MCP Server URL</label>
+            <label style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:4px;" data-i18n-en="Public / CLI MCP URL (Zero-Auth + Bearer Header)" data-i18n-id="URL MCP Publik / CLI (Zero-Auth + Header Bearer)">Public / CLI MCP URL (Zero-Auth + Bearer Header)</label>
             <div style="display:flex;gap:8px;">
               <input id="dash-mcp-url" class="input-mono accent" type="text" readonly value="${escapeHtmlAttr(mcpUrl)}" />
               <button type="button" class="btn" onclick="copyById('dash-mcp-url', this)">${SVG_ICONS.copy} <span data-i18n-en="Copy" data-i18n-id="Salin">Copy</span></button>
+            </div>
+          </div>
+          <div>
+            <label style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:4px;" data-i18n-en="Web AI OAuth URL (Gemini Connected Apps / Claude Web)" data-i18n-id="URL OAuth Web AI (Gemini Connected Apps / Claude Web)">Web AI OAuth URL (Gemini Connected Apps / Claude Web)</label>
+            <div style="display:flex;gap:8px;">
+              <input id="dash-mcp-oauth-url" class="input-mono accent" type="text" readonly value="${escapeHtmlAttr(`${mcpUrl}/oauth`)}" />
+              <button type="button" class="btn" onclick="copyById('dash-mcp-oauth-url', this)">${SVG_ICONS.copy} <span data-i18n-en="Copy" data-i18n-id="Salin">Copy</span></button>
             </div>
           </div>
           <form method="POST" action="/dashboard/tokens" style="display:flex;gap:8px;align-items:end;margin:0;">

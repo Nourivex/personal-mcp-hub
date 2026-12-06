@@ -129,21 +129,33 @@ export function createApp() {
     }
 
     const authHeader = c.req.header('authorization') ?? '';
+    const requireOAuth = c.req.path === '/mcp/oauth' || c.req.query('oauth') === '1';
+    const resourceMetaPath =
+      c.req.path === '/mcp/oauth'
+        ? '/.well-known/oauth-protected-resource/mcp/oauth'
+        : '/.well-known/oauth-protected-resource';
+    const wwwAuthenticate = `Bearer resource_metadata="${env.PUBLIC_BASE_URL}${resourceMetaPath}"`;
+
     let isAuthenticated = false;
     let userId: string | null = null;
 
     if (authHeader.length > 0) {
       const prefix = 'Bearer ';
       if (!authHeader.startsWith(prefix)) {
+        c.header('WWW-Authenticate', wwwAuthenticate);
         return c.json({ error: 'Unauthorized: Invalid Authorization header format' }, 401);
       }
       const token = authHeader.slice(prefix.length).trim();
       const authCtx = await resolveBearerAuthContext(token, env);
       if (!authCtx.valid) {
+        c.header('WWW-Authenticate', wwwAuthenticate);
         return c.json({ error: 'Unauthorized: Invalid or revoked token' }, 401);
       }
       isAuthenticated = true;
       userId = authCtx.userId;
+    } else if (requireOAuth) {
+      c.header('WWW-Authenticate', wwwAuthenticate);
+      return c.json({ error: 'Unauthorized: OAuth Bearer token required' }, 401);
     }
 
     c.set('isAuthenticated', isAuthenticated);
@@ -160,13 +172,17 @@ export function createApp() {
   };
 
   app.use('/mcp', mcpGuard);
+  app.use('/mcp/oauth', mcpGuard);
   app.use('/sse', mcpGuard);
   app.use('/messages', mcpGuard);
 
-  // 6. Public & Optional-Auth MCP Endpoints (Streamable HTTP + Legacy SSE)
+  // 6. Public & Optional-Auth MCP Endpoints (Streamable HTTP + OAuth-triggered + Legacy SSE)
   app.post('/mcp', (c) => handleMcpPost(c, c.get('isAuthenticated'), c.get('userId')));
   app.get('/mcp', handleMcpSessionRequest);
   app.delete('/mcp', handleMcpSessionRequest);
+  app.post('/mcp/oauth', (c) => handleMcpPost(c, c.get('isAuthenticated'), c.get('userId')));
+  app.get('/mcp/oauth', handleMcpSessionRequest);
+  app.delete('/mcp/oauth', handleMcpSessionRequest);
   app.get('/sse', (c) => handleSseConnect(c, c.get('isAuthenticated'), c.get('userId')));
   app.post('/messages', handleSseMessage);
 

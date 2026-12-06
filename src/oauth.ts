@@ -382,10 +382,14 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
   const router = new Hono<{ Bindings: HttpBindings }>();
 
   // 1. RFC 9728 — OAuth Protected Resource Metadata
-  const protectedResourceHandler = (c: { json: (data: unknown) => Response }) => {
+  const protectedResourceHandler = (c: {
+    req: { path: string };
+    json: (data: unknown) => Response;
+  }) => {
     const baseUrl = getEnv().PUBLIC_BASE_URL;
+    const isOAuthSubpath = c.req.path.endsWith('/mcp/oauth');
     return c.json({
-      resource: `${baseUrl}/mcp`,
+      resource: isOAuthSubpath ? `${baseUrl}/mcp/oauth` : `${baseUrl}/mcp`,
       authorization_servers: [baseUrl],
       bearer_methods_supported: ['header'],
     });
@@ -393,9 +397,10 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
 
   router.get('/.well-known/oauth-protected-resource', protectedResourceHandler);
   router.get('/.well-known/oauth-protected-resource/mcp', protectedResourceHandler);
+  router.get('/.well-known/oauth-protected-resource/mcp/oauth', protectedResourceHandler);
 
-  // 2. RFC 8414 — OAuth Authorization Server Metadata
-  router.get('/.well-known/oauth-authorization-server', (c) => {
+  // 2. RFC 8414 & OIDC Discovery — OAuth Authorization Server Metadata
+  const authServerMetadataHandler = (c: { json: (data: unknown) => Response }) => {
     const baseUrl = getEnv().PUBLIC_BASE_URL;
     return c.json({
       issuer: baseUrl,
@@ -412,7 +417,10 @@ export function createOAuthRouter(): Hono<{ Bindings: HttpBindings }> {
         'none',
       ],
     });
-  });
+  };
+
+  router.get('/.well-known/oauth-authorization-server', authServerMetadataHandler);
+  router.get('/.well-known/openid-configuration', authServerMetadataHandler);
 
   // 3. RFC 7591 — Dynamic Client Registration (stateless HMAC-backed)
   router.post('/oauth/register', async (c) => {
