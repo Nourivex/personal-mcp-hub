@@ -241,6 +241,11 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
     assert.equal(res.status, 200);
     const html = await res.text();
     assert.ok(html.includes('Personal MCP Hub'));
+    assert.ok(html.includes('Salin URL MCP'));
+    assert.ok(html.includes('Untuk Pengguna Umum / Web AI'));
+    assert.ok(html.includes('Untuk Developer / CLI &amp; IDE'));
+    assert.ok(html.includes('toggleTheme()'));
+    assert.ok(html.includes('<details class="tech-details">'));
     assert.ok(html.includes('query_curated_tech_feed'));
     assert.ok(html.includes('fetch_clean_web'));
     assert.ok(html.includes('check_services_health'));
@@ -314,12 +319,46 @@ describe('Personal MCP Hub (Supabase + Render Stateless)', () => {
     assert.ok(!raw.includes('trigger_n8n_webhook'));
   });
 
-  it('supports /dashboard login, Personal Access Token generation, usage, and revocation', async () => {
+  it('supports /dashboard login, Google OAuth callback, Personal Access Token generation, usage, and revocation', async () => {
     const loginPage = await fetch(`${baseUrl}/dashboard`);
     assert.equal(loginPage.status, 200);
     const loginHtml = await loginPage.text();
+    assert.ok(loginHtml.includes('Masuk dengan Google'));
+    assert.ok(loginHtml.includes('Masuk dengan Email'));
+    assert.ok(loginHtml.includes('Daftar Akun Baru'));
     assert.ok(loginHtml.includes('/dashboard/auth/login'));
     assert.ok(loginHtml.includes('/dashboard/auth/register'));
+    assert.ok(!loginHtml.includes('MCP_SECRET_TOKEN'));
+    assert.ok(!loginHtml.includes('Supabase Auth'));
+    assert.ok(!loginHtml.includes('Passkey'));
+
+    const adminLoginPage = await fetch(`${baseUrl}/dashboard?admin=1`);
+    assert.equal(adminLoginPage.status, 200);
+    const adminHtml = await adminLoginPage.text();
+    assert.ok(adminHtml.includes('Akses Pengelola'));
+
+    // Test Google OAuth callback (/dashboard/auth/callback)
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).includes('/auth/v1/user')) {
+          return new Response(JSON.stringify({ email: 'google-user@example.com' }), { status: 200 });
+        }
+        return originalFetch(input);
+      }) as typeof fetch;
+
+      const googleCbRes = await originalFetch(
+        `${baseUrl}/dashboard/auth/callback?access_token=mock-google-token`,
+        { redirect: 'manual' },
+      );
+      assert.equal(googleCbRes.status, 302);
+      const googleCookie = googleCbRes.headers
+        .getSetCookie()
+        .find((c) => c.startsWith('mcp_pub_session='));
+      assert.ok(googleCookie);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
 
     const loginRes = await fetch(`${baseUrl}/dashboard/auth/login`, {
       method: 'POST',
