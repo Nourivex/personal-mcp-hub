@@ -226,7 +226,7 @@ pub fn list_tools_json(is_authenticated: bool) -> Vec<Value> {
         }),
         json!({
             "name": "generate_qr_code",
-            "description": "Membuat URL gambar QR Code dan embed Markdown untuk teks atau tautan apa saja.",
+            "description": "Membuat URL gambar QR Code presisi dan embed Markdown untuk teks atau tautan apa saja. PENTING: Selalu gunakan tool ini untuk membuat QR Code yang valid (JANGAN gunakan image generator AI). Untuk mengirim ke Telegram, teruskan 'qr_image_url' ke 'send_telegram_photo'.",
             "inputSchema": {
                 "type": "object",
                 "required": ["data"],
@@ -353,7 +353,7 @@ pub fn list_tools_json(is_authenticated: bool) -> Vec<Value> {
             }),
             json!({
                 "name": "send_telegram_photo",
-                "description": "Mengirim gambar (dari URL atau base64) ke Telegram pengguna menggunakan konfigurasi terenkripsi dari /dashboard.",
+                "description": "Mengirim gambar (dari URL atau base64) ke Telegram pengguna menggunakan konfigurasi terenkripsi dari /dashboard. Jika mengirim QR Code, selalu ambil 'qr_image_url' dari 'generate_qr_code' dan masukkan ke 'photo_url'.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
