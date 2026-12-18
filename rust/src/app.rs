@@ -1,0 +1,318 @@
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{Path, Request, State},
+    http::{HeaderName, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use chrono::Utc;
+use tower_http::cors::{Any, CorsLayer};
+
+use crate::dashboard::dashboard_routes;
+use crate::mcp::transport::{
+    AuthExtension, handle_mcp_delete, handle_mcp_get, handle_mcp_post, handle_sse_connect,
+    handle_sse_message,
+};
+use crate::oauth::{oauth_routes, resolve_bearer_auth_context, timing_safe_equal_str};
+use crate::public_page::render_public_home_page;
+use crate::services::public_catalog::{UsageLogEntry, detect_client_label};
+use crate::services::rate_limit::{extract_client_ip, hash_ip};
+use crate::services::telegram_bot::{TelegramUpdatePayload, handle_telegram_webhook_update};
+use crate::state::AppState;
+
+async fn home_handler(State(state): State<Arc<AppState>>) -> Response {
+    Html(render_public_home_page(&state)).into_response()
+}
+
+async fn health_handler() -> Response {
+    Json(serde_json::json!({
+        "status": "ok",
+        "service": "personal-mcp-hub",
+        "mode": "public-gateway",
+        "timestamp": Utc::now().to_rfc3339(),
+    }))
+    .into_response()
+}
+
+async fn serve_public_asset(state: &AppState, filename: &str, content_type: &str) -> Response {
+    let path = state.public_dir.join(filename);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+                (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "Not Found").into_response(),
+    }
+}
+
+async fn icon_png(State(state): State<Arc<AppState>>) -> Response {
+    serve_public_asset(&state, "icon.png", "image/png").await
+}
+
+async fn icon_svg(State(state): State<Arc<AppState>>) -> Response {
+    serve_public_asset(&state, "icon.svg", "image/svg+xml").await
+}
+
+async fn favicon_ico(State(state): State<Arc<AppState>>) -> Response {
+    serve_public_asset(&state, "favicon.ico", "image/x-icon").await
+}
+
+async fn mcp_guard_middleware(
+    State(state): State<Arc<AppState>>,
+    mut req: Request<Body>,
+    next: Next,
+) -> Response {
+    let ip = extract_client_ip(req.headers());
+    let ip_hash = hash_ip(&ip);
+    let rl = state.rate_limiter.check(
+        &ip,
+        state.env.mcp_rate_limit_max,
+        state.env.mcp_rate_limit_window_ms,
+    );
+
+    let req_method = req.method().to_string();
+    let req_path = req.uri().path().to_string();
+    let req_query = req.uri().query().unwrap_or("").to_string();
+    let client_label = detect_client_label(
+        req.headers()
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok()),
+    );
+
+    if !rl.allowed {
+        state.usage.record(UsageLogEntry {
+            timestamp: Utc::now().to_rfc3339(),
+            method: format!("{req_method} {req_path}"),
+            client: client_label,
+            auth_mode: "public".to_string(),
+            ip_hash,
+            status_code: 429,
+            detail: None,
+            duration_ms: None,
+        });
+        let mut resp = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "error": "Too Many Requests: Rate limit exceeded",
+                "retry_after_seconds": rl.retry_after_seconds,
+            })),
+        )
+            .into_response();
+        attach_rl_headers(resp.headers_mut(), &rl);
+        if let Ok(hv) = rl.retry_after_seconds.to_string().parse() {
+            resp.headers_mut().insert(header::RETRY_AFTER, hv);
+        }
+        return resp;
+    }
+
+    let auth_header = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    let require_oauth =
+        req_path == "/mcp/oauth" || req_query.split('&').any(|kv| kv == "oauth=1");
+    let resource_meta_path = if req_path == "/mcp/oauth" {
+        "/.well-known/oauth-protected-resource/mcp/oauth"
+    } else {
+        "/.well-known/oauth-protected-resource"
+    };
+    let www_auth = format!(
+        r#"Bearer resource_metadata="{}{}""#,
+        state.env.public_base_url, resource_meta_path
+    );
+
+    let mut is_authenticated = false;
+    let mut user_id: Option<String> = None;
+
+    if !auth_header.is_empty() {
+        let Some(token) = auth_header.strip_prefix("Bearer ") else {
+            let mut resp = (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Unauthorized: Invalid Authorization header format" })),
+            )
+                .into_response();
+            if let Ok(hv) = www_auth.parse() {
+                resp.headers_mut().insert(header::WWW_AUTHENTICATE, hv);
+            }
+            attach_rl_headers(resp.headers_mut(), &rl);
+            return resp;
+        };
+
+        let ctx = resolve_bearer_auth_context(token.trim(), &state.env, state.db.as_ref()).await;
+        if !ctx.valid {
+            let mut resp = (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Unauthorized: Invalid or revoked token" })),
+            )
+                .into_response();
+            if let Ok(hv) = www_auth.parse() {
+                resp.headers_mut().insert(header::WWW_AUTHENTICATE, hv);
+            }
+            attach_rl_headers(resp.headers_mut(), &rl);
+            return resp;
+        }
+        is_authenticated = true;
+        user_id = ctx.user_id;
+    } else if require_oauth {
+        let mut resp = (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Unauthorized: OAuth Bearer token required" })),
+        )
+            .into_response();
+        if let Ok(hv) = www_auth.parse() {
+            resp.headers_mut().insert(header::WWW_AUTHENTICATE, hv);
+        }
+        attach_rl_headers(resp.headers_mut(), &rl);
+        return resp;
+    }
+
+    req.extensions_mut().insert(AuthExtension {
+        is_authenticated,
+        user_id,
+        client_label: client_label.clone(),
+    });
+
+    let start = std::time::Instant::now();
+    let mut resp = next.run(req).await;
+    attach_rl_headers(resp.headers_mut(), &rl);
+
+    state.usage.record(UsageLogEntry {
+        timestamp: Utc::now().to_rfc3339(),
+        method: format!("{req_method} {req_path}"),
+        client: client_label,
+        auth_mode: if is_authenticated {
+            "bearer".to_string()
+        } else {
+            "public".to_string()
+        },
+        ip_hash,
+        status_code: resp.status().as_u16(),
+        detail: None,
+        duration_ms: Some(start.elapsed().as_millis()),
+    });
+
+    resp
+}
+
+fn attach_rl_headers(
+    headers: &mut axum::http::HeaderMap,
+    rl: &crate::services::rate_limit::RateLimitResult,
+) {
+    if let Ok(v) = rl.limit.to_string().parse() {
+        headers.insert(HeaderName::from_static("x-ratelimit-limit"), v);
+    }
+    if let Ok(v) = rl.remaining.to_string().parse() {
+        headers.insert(HeaderName::from_static("x-ratelimit-remaining"), v);
+    }
+    if let Ok(v) = rl.reset_at_ms.div_ceil(1000).to_string().parse() {
+        headers.insert(HeaderName::from_static("x-ratelimit-reset"), v);
+    }
+}
+
+async fn telegram_webhook(
+    State(state): State<Arc<AppState>>,
+    Path(path_secret): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(update): Json<TelegramUpdatePayload>,
+) -> Response {
+    let header_secret = headers
+        .get("x-telegram-bot-api-secret-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+
+    if !timing_safe_equal_str(&path_secret, &state.env.telegram_webhook_secret)
+        || !timing_safe_equal_str(header_secret, &state.env.telegram_webhook_secret)
+    {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Unauthorized webhook request" })),
+        )
+            .into_response();
+    }
+
+    match handle_telegram_webhook_update(
+        update,
+        &state.env.telegram_allowed_chat_id,
+        state.db.as_ref(),
+    )
+    .await
+    {
+        Ok(res) => Json(serde_json::json!({
+            "ok": true,
+            "accepted": res.accepted,
+            "reason": res.reason,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+pub fn build_router(state: Arc<AppState>) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            HeaderName::from_static("mcp-session-id"),
+            HeaderName::from_static("mcp-protocol-version"),
+        ])
+        .expose_headers([
+            HeaderName::from_static("mcp-session-id"),
+            header::WWW_AUTHENTICATE,
+            HeaderName::from_static("x-ratelimit-limit"),
+            HeaderName::from_static("x-ratelimit-remaining"),
+            HeaderName::from_static("x-ratelimit-reset"),
+        ]);
+
+    let mcp_routes = Router::new()
+        .route(
+            "/mcp",
+            post(handle_mcp_post)
+                .get(handle_mcp_get)
+                .delete(handle_mcp_delete),
+        )
+        .route(
+            "/mcp/oauth",
+            post(handle_mcp_post)
+                .get(handle_mcp_get)
+                .delete(handle_mcp_delete),
+        )
+        .route("/sse", get(handle_sse_connect))
+        .route("/messages", post(handle_sse_message))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            mcp_guard_middleware,
+        ));
+
+    Router::new()
+        .route("/", get(home_handler))
+        .route("/health", get(health_handler))
+        .route("/icon.png", get(icon_png))
+        .route("/icon.svg", get(icon_svg))
+        .route("/favicon.ico", get(favicon_ico))
+        .route("/apple-touch-icon.png", get(icon_png))
+        .route("/webhook/telegram/{secret}", post(telegram_webhook))
+        .merge(oauth_routes())
+        .merge(dashboard_routes())
+        .merge(mcp_routes)
+        .layer(cors)
+        .with_state(state)
+}

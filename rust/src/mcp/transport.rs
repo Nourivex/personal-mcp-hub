@@ -1,0 +1,434 @@
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use axum::{
+    Extension, Json,
+    body::Bytes,
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
+};
+use futures_core::Stream;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::mcp::server::{build_initialize_result, call_tool, list_tools_json};
+use crate::state::{AppState, McpSession, SseSession};
+
+#[derive(Debug, Clone)]
+pub struct AuthExtension {
+    pub is_authenticated: bool,
+    pub user_id: Option<String>,
+    pub client_label: String,
+}
+
+fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "error": { "code": code, "message": message.into() },
+        "id": id,
+    })
+}
+
+fn jsonrpc_result(id: Value, result: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "result": result,
+        "id": id,
+    })
+}
+
+async fn process_jsonrpc_message(
+    state: &AppState,
+    session: &McpSession,
+    msg: &Value,
+) -> Option<Value> {
+    let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    let id = msg.get("id").cloned();
+
+    // Notifications (no id) do not get a JSON-RPC response
+    let Some(req_id) = id else {
+        return None;
+    };
+
+    if method.is_empty() {
+        return Some(jsonrpc_error(req_id, -32600, "Invalid Request: missing method"));
+    }
+
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+
+    let resp = match method {
+        "initialize" => {
+            let client_proto = params.get("protocolVersion").and_then(|v| v.as_str());
+            jsonrpc_result(req_id, build_initialize_result(state, client_proto))
+        }
+        "ping" => jsonrpc_result(req_id, json!({})),
+        "tools/list" => {
+            let tools = list_tools_json(session.is_authenticated);
+            jsonrpc_result(req_id, json!({ "tools": tools }))
+        }
+        "tools/call" => {
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let parsed_args = match args {
+                Value::String(s) => serde_json::from_str(&s).unwrap_or_else(|_| json!({})),
+                other => other,
+            };
+            let start = std::time::Instant::now();
+            let call_res = call_tool(
+                state,
+                session.is_authenticated,
+                session.user_id.as_deref(),
+                name,
+                &parsed_args,
+            )
+            .await;
+            let elapsed_ms = start.elapsed().as_millis();
+            let (status_code, detail) = match &call_res {
+                Ok(r) if r.is_error == Some(true) => (400, format!("tool:{name} (err)")),
+                Ok(_) => (200, format!("tool:{name}")),
+                Err(_) => (404, format!("tool:{name} (denied)")),
+            };
+            state.usage.record(crate::services::public_catalog::UsageLogEntry {
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                method: "MCP tools/call".to_string(),
+                client: session.client_label.clone(),
+                auth_mode: if session.is_authenticated {
+                    "bearer".to_string()
+                } else {
+                    "public".to_string()
+                },
+                ip_hash: "-".to_string(),
+                status_code,
+                detail: Some(detail),
+                duration_ms: Some(elapsed_ms),
+            });
+
+            match call_res {
+                Ok(result) => jsonrpc_result(
+                    req_id,
+                    serde_json::to_value(result).unwrap_or_else(|_| json!({})),
+                ),
+                Err((code, msg)) => jsonrpc_error(req_id, code, msg),
+            }
+        }
+        _ => jsonrpc_error(req_id, -32601, format!("Method not found: {method}")),
+    };
+
+    Some(resp)
+}
+
+pub async fn handle_mcp_post(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthExtension>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(jsonrpc_error(Value::Null, -32700, "Parse error: Invalid JSON")),
+        )
+            .into_response();
+    };
+
+    let incoming_sid = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let is_init = match &payload {
+        Value::Object(obj) => obj.get("method").and_then(|v| v.as_str()) == Some("initialize"),
+        Value::Array(arr) => arr
+            .iter()
+            .any(|v| v.get("method").and_then(|m| m.as_str()) == Some("initialize")),
+        _ => false,
+    };
+
+    let (session_id, session) = if let Some(sid) = incoming_sid {
+        let guard = state.mcp_sessions.read().await;
+        if let Some(s) = guard.get(&sid) {
+            (sid, s.clone())
+        } else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(jsonrpc_error(
+                    Value::Null,
+                    -32000,
+                    "Session not found or expired",
+                )),
+            )
+                .into_response();
+        }
+    } else if is_init {
+        let sid = Uuid::new_v4().to_string();
+        let s = McpSession {
+            is_authenticated: auth.is_authenticated,
+            user_id: auth.user_id,
+            client_label: auth.client_label,
+        };
+        let mut guard = state.mcp_sessions.write().await;
+        guard.insert(sid.clone(), s.clone());
+        (sid, s)
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(jsonrpc_error(
+                Value::Null,
+                -32000,
+                "Bad Request: No valid session ID provided",
+            )),
+        )
+            .into_response();
+    };
+
+    let mut resp_headers = HeaderMap::new();
+    if let Ok(hv) = session_id.parse() {
+        resp_headers.insert("mcp-session-id", hv);
+    }
+
+    match payload {
+        Value::Array(items) => {
+            let mut responses = Vec::new();
+            for item in items {
+                if let Some(r) = process_jsonrpc_message(&state, &session, &item).await {
+                    responses.push(r);
+                }
+            }
+            if responses.is_empty() {
+                (StatusCode::ACCEPTED, resp_headers).into_response()
+            } else {
+                (StatusCode::OK, resp_headers, Json(Value::Array(responses))).into_response()
+            }
+        }
+        other => match process_jsonrpc_message(&state, &session, &other).await {
+            Some(r) => (StatusCode::OK, resp_headers, Json(r)).into_response(),
+            None => (StatusCode::ACCEPTED, resp_headers).into_response(),
+        },
+    }
+}
+
+pub async fn handle_mcp_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(sid) = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(jsonrpc_error(
+                Value::Null,
+                -32000,
+                "Bad Request: Invalid or missing mcp-session-id header",
+            )),
+        )
+            .into_response();
+    };
+
+    let exists = {
+        let guard = state.mcp_sessions.read().await;
+        guard.contains_key(sid)
+    };
+    if !exists {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(jsonrpc_error(
+                Value::Null,
+                -32000,
+                "Session not found or expired",
+            )),
+        )
+            .into_response();
+    }
+
+    let stream = futures_empty_sse();
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+pub async fn handle_mcp_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(sid) = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(jsonrpc_error(
+                Value::Null,
+                -32000,
+                "Bad Request: Invalid or missing mcp-session-id header",
+            )),
+        )
+            .into_response();
+    };
+
+    let mut guard = state.mcp_sessions.write().await;
+    if guard.remove(sid).is_some() {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(jsonrpc_error(
+                Value::Null,
+                -32000,
+                "Session not found or expired",
+            )),
+        )
+            .into_response()
+    }
+}
+
+pub async fn handle_sse_connect(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthExtension>,
+) -> Response {
+    let session_id = Uuid::new_v4().to_string();
+    let (tx, rx) = mpsc::unbounded_channel::<String>();
+
+    {
+        let mut guard = state.sse_sessions.write().await;
+        guard.insert(
+            session_id.clone(),
+            SseSession {
+                is_authenticated: auth.is_authenticated,
+                user_id: auth.user_id,
+                client_label: auth.client_label,
+                tx: tx.clone(),
+            },
+        );
+    }
+
+    let endpoint_event = format!("/messages?sessionId={session_id}");
+    let _ = tx.send(format!("endpoint::{endpoint_event}"));
+
+    let stream = SseReceiverStream {
+        rx,
+        state,
+        session_id,
+    };
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+struct SseReceiverStream {
+    rx: mpsc::UnboundedReceiver<String>,
+    state: Arc<AppState>,
+    session_id: String,
+}
+
+impl Drop for SseReceiverStream {
+    fn drop(&mut self) {
+        let state = self.state.clone();
+        let sid = self.session_id.clone();
+        tokio::spawn(async move {
+            let mut guard = state.sse_sessions.write().await;
+            guard.remove(&sid);
+        });
+    }
+}
+
+impl Stream for SseReceiverStream {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match self.rx.poll_recv(cx) {
+            Poll::Ready(Some(msg)) => {
+                let ev = if let Some(ep) = msg.strip_prefix("endpoint::") {
+                    Event::default().event("endpoint").data(ep)
+                } else {
+                    Event::default().event("message").data(msg)
+                };
+                Poll::Ready(Some(Ok(ev)))
+            }
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+pub async fn handle_sse_message(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    let Some(session_id) = q.get("sessionId").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid or missing sessionId query parameter" })),
+        )
+            .into_response();
+    };
+
+    let (session, tx) = {
+        let guard = state.sse_sessions.read().await;
+        let Some(s) = guard.get(session_id) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Invalid or missing sessionId query parameter" })),
+            )
+                .into_response();
+        };
+        (
+            McpSession {
+                is_authenticated: s.is_authenticated,
+                user_id: s.user_id.clone(),
+                client_label: s.client_label.clone(),
+            },
+            s.tx.clone(),
+        )
+    };
+
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid JSON body" })),
+        )
+            .into_response();
+    };
+
+    if let Some(resp) = process_jsonrpc_message(&state, &session, &payload).await {
+        let _ = tx.send(resp.to_string());
+    }
+
+    (StatusCode::ACCEPTED, "Accepted").into_response()
+}
+
+pub async fn close_all_mcp_sessions(state: &AppState) {
+    state.mcp_sessions.write().await.clear();
+    state.sse_sessions.write().await.clear();
+}
+
+fn futures_empty_sse() -> EmptySseStream {
+    EmptySseStream
+}
+
+struct EmptySseStream;
+
+impl Stream for EmptySseStream {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Pending
+    }
+}

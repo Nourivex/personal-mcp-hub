@@ -2,6 +2,8 @@ services:
   - type: web
     name: personal-mcp-hub
     runtime: docker
+    dockerfilePath: ./rust/Dockerfile
+    dockerContext: .
     plan: free
     region: singapore
     healthCheckPath: /health

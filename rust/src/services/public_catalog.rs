@@ -1,0 +1,396 @@
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolParamDoc {
+    pub name: &'static str,
+    pub param_type: &'static str,
+    pub required: bool,
+    pub default_value: Option<&'static str>,
+    pub description: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolAccess {
+    Public,
+    Authenticated,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PublicToolDoc {
+    pub name: &'static str,
+    pub category: &'static str,
+    pub access: ToolAccess,
+    pub description: &'static str,
+    pub params: &'static [ToolParamDoc],
+}
+
+pub const MCP_TOOL_CATALOG: &[PublicToolDoc] = &[
+    PublicToolDoc {
+        name: "query_curated_tech_feed",
+        category: "Research",
+        access: ToolAccess::Public,
+        description: "Mengambil rilis dan artikel terbaru dari sumber primer terkurasi (Hacker News, GitHub, ArXiv AI).",
+        params: &[
+            ToolParamDoc {
+                name: "topic",
+                param_type: "enum(\"ai-llm\" | \"comfyui-genai\" | \"golang-laravel\" | \"cybersec\" | \"linux-infra\" | \"all\")",
+                required: false,
+                default_value: Some("\"all\""),
+                description: "Topik riset teknologi",
+            },
+            ToolParamDoc {
+                name: "limit",
+                param_type: "number (1..25)",
+                required: false,
+                default_value: Some("10"),
+                description: "Jumlah maksimum item feed",
+            },
+        ],
+    },
+    PublicToolDoc {
+        name: "fetch_clean_web",
+        category: "Web Extractor",
+        access: ToolAccess::Public,
+        description: "Mengekstrak konten artikel/dokumentasi web menjadi Markdown bersih via Readability + Markdown (fallback Jina Reader).",
+        params: &[
+            ToolParamDoc {
+                name: "url",
+                param_type: "string (URL)",
+                required: true,
+                default_value: None,
+                description: "URL halaman web target",
+            },
+            ToolParamDoc {
+                name: "max_chars",
+                param_type: "number",
+                required: false,
+                default_value: Some("15000"),
+                description: "Batas maksimum karakter Markdown",
+            },
+        ],
+    },
+    PublicToolDoc {
+        name: "check_services_health",
+        category: "Infrastructure",
+        access: ToolAccess::Public,
+        description: "Memeriksa status HTTP, latensi (ms), dan validitas sertifikat SSL dari daftar endpoint web/API.",
+        params: &[ToolParamDoc {
+            name: "targets",
+            param_type: "string[] (URL[])",
+            required: false,
+            default_value: None,
+            description: "Daftar URL target yang ingin dicek",
+        }],
+    },
+    PublicToolDoc {
+        name: "fetch_rss_feed",
+        category: "Research",
+        access: ToolAccess::Public,
+        description: "Membaca dan mem-parsing artikel terbaru dari RSS 2.0 atau Atom feed.",
+        params: &[
+            ToolParamDoc {
+                name: "url",
+                param_type: "string (URL)",
+                required: true,
+                default_value: None,
+                description: "URL RSS/Atom feed",
+            },
+            ToolParamDoc {
+                name: "limit",
+                param_type: "number (1..30)",
+                required: false,
+                default_value: Some("10"),
+                description: "Jumlah maksimum item",
+            },
+        ],
+    },
+    PublicToolDoc {
+        name: "inspect_web_headers",
+        category: "Infrastructure",
+        access: ToolAccess::Public,
+        description: "Memeriksa HTTP status, redirect final URL, dan security headers dari sebuah URL.",
+        params: &[ToolParamDoc {
+            name: "url",
+            param_type: "string (URL)",
+            required: true,
+            default_value: None,
+            description: "URL target",
+        }],
+    },
+    PublicToolDoc {
+        name: "send_telegram_digest",
+        category: "Telegram (Private)",
+        access: ToolAccess::Authenticated,
+        description: "Mengirim ringkasan berita atau notifikasi HTML ke Telegram pemilik dengan auto-chunking dan deduplikasi.",
+        params: &[
+            ToolParamDoc {
+                name: "title",
+                param_type: "string",
+                required: true,
+                default_value: None,
+                description: "Judul pesan",
+            },
+            ToolParamDoc {
+                name: "body_html",
+                param_type: "string",
+                required: true,
+                default_value: None,
+                description: "Isi pesan HTML Telegram",
+            },
+            ToolParamDoc {
+                name: "category",
+                param_type: "enum",
+                required: false,
+                default_value: Some("\"chat\""),
+                description: "Kategori pesan",
+            },
+        ],
+    },
+    PublicToolDoc {
+        name: "get_telegram_inbox",
+        category: "Telegram (Private)",
+        access: ToolAccess::Authenticated,
+        description: "Membaca pesan masuk dari bot Telegram pribadi.",
+        params: &[
+            ToolParamDoc {
+                name: "unread_only",
+                param_type: "boolean",
+                required: false,
+                default_value: Some("true"),
+                description: "Hanya belum dibaca",
+            },
+            ToolParamDoc {
+                name: "limit",
+                param_type: "number (1..50)",
+                required: false,
+                default_value: Some("10"),
+                description: "Maksimum pesan",
+            },
+        ],
+    },
+    PublicToolDoc {
+        name: "check_news_history",
+        category: "Research (Private)",
+        access: ToolAccess::Authenticated,
+        description: "Mengecek riwayat berita terkirim dalam N hari terakhir untuk mencegah duplikasi.",
+        params: &[
+            ToolParamDoc {
+                name: "days",
+                param_type: "number (1..30)",
+                required: false,
+                default_value: Some("7"),
+                description: "Rentang hari",
+            },
+            ToolParamDoc {
+                name: "keyword",
+                param_type: "string",
+                required: false,
+                default_value: None,
+                description: "Kata kunci filter",
+            },
+        ],
+    },
+    PublicToolDoc {
+        name: "trigger_n8n_webhook",
+        category: "Automation (Private)",
+        access: ToolAccess::Authenticated,
+        description: "Memicu workflow n8n via webhook JSON.",
+        params: &[
+            ToolParamDoc {
+                name: "webhook_path",
+                param_type: "string",
+                required: true,
+                default_value: None,
+                description: "Path/ID webhook",
+            },
+            ToolParamDoc {
+                name: "payload",
+                param_type: "object",
+                required: true,
+                default_value: None,
+                description: "Payload JSON",
+            },
+        ],
+    },
+    PublicToolDoc {
+        name: "save_project_blueprint",
+        category: "Storage (Private)",
+        access: ToolAccess::Authenticated,
+        description: "Menyimpan dokumen blueprint Markdown ke Supabase dengan auto-versioning.",
+        params: &[
+            ToolParamDoc {
+                name: "slug",
+                param_type: "string",
+                required: true,
+                default_value: None,
+                description: "Slug proyek",
+            },
+            ToolParamDoc {
+                name: "title",
+                param_type: "string",
+                required: true,
+                default_value: None,
+                description: "Judul blueprint",
+            },
+            ToolParamDoc {
+                name: "markdown_content",
+                param_type: "string",
+                required: true,
+                default_value: None,
+                description: "Konten Markdown",
+            },
+        ],
+    },
+    PublicToolDoc {
+        name: "list_project_blueprints",
+        category: "Storage (Private)",
+        access: ToolAccess::Authenticated,
+        description: "Menampilkan daftar blueprint/catatan proyek yang tersimpan di Supabase.",
+        params: &[
+            ToolParamDoc {
+                name: "slug",
+                param_type: "string",
+                required: false,
+                default_value: None,
+                description: "Filter opsional slug proyek",
+            },
+            ToolParamDoc {
+                name: "limit",
+                param_type: "number (1..50)",
+                required: false,
+                default_value: Some("20"),
+                description: "Jumlah maksimum item",
+            },
+        ],
+    },
+    PublicToolDoc {
+        name: "read_project_blueprint",
+        category: "Storage (Private)",
+        access: ToolAccess::Authenticated,
+        description: "Membaca isi Markdown lengkap dari blueprint/catatan proyek di Supabase.",
+        params: &[
+            ToolParamDoc {
+                name: "slug",
+                param_type: "string",
+                required: true,
+                default_value: None,
+                description: "Slug proyek",
+            },
+            ToolParamDoc {
+                name: "version",
+                param_type: "number",
+                required: false,
+                default_value: None,
+                description: "Versi opsional (default terbaru)",
+            },
+        ],
+    },
+];
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UsageLogEntry {
+    pub timestamp: String,
+    pub method: String,
+    pub client: String,
+    pub auth_mode: String,
+    pub ip_hash: String,
+    pub status_code: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u128>,
+}
+
+pub fn detect_client_label(user_agent: Option<&str>) -> String {
+    let ua = user_agent.unwrap_or("").to_lowercase();
+    if ua.contains("gemini") || ua.contains("google") {
+        "Gemini".to_string()
+    } else if ua.contains("claude") || ua.contains("anthropic") {
+        "Claude".to_string()
+    } else if ua.contains("chatgpt") || ua.contains("openai") {
+        "ChatGPT".to_string()
+    } else if ua.contains("cursor") {
+        "Cursor".to_string()
+    } else if ua.contains("antigravity") {
+        "Antigravity".to_string()
+    } else if ua.contains("node") || ua.contains("reqwest") || ua.contains("curl") {
+        "CLI/HTTP".to_string()
+    } else {
+        "Client".to_string()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UsageSummary {
+    pub total_requests: u64,
+    pub public_requests: u64,
+    pub bearer_requests: u64,
+    pub rate_limited: u64,
+    pub recent_logs: Vec<UsageLogEntry>,
+}
+
+const MAX_RECENT_LOGS: usize = 50;
+
+struct UsageState {
+    total_requests: u64,
+    public_requests: u64,
+    bearer_requests: u64,
+    rate_limited: u64,
+    recent_logs: VecDeque<UsageLogEntry>,
+}
+
+pub struct UsageTracker {
+    inner: Mutex<UsageState>,
+}
+
+impl Default for UsageTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UsageTracker {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(UsageState {
+                total_requests: 0,
+                public_requests: 0,
+                bearer_requests: 0,
+                rate_limited: 0,
+                recent_logs: VecDeque::with_capacity(MAX_RECENT_LOGS),
+            }),
+        }
+    }
+
+    pub fn record(&self, entry: UsageLogEntry) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.total_requests += 1;
+        if entry.status_code == 429 {
+            guard.rate_limited += 1;
+        } else if entry.auth_mode == "bearer" {
+            guard.bearer_requests += 1;
+        } else {
+            guard.public_requests += 1;
+        }
+
+        if guard.recent_logs.len() >= MAX_RECENT_LOGS {
+            guard.recent_logs.pop_back();
+        }
+        guard.recent_logs.push_front(entry);
+    }
+
+    pub fn summary(&self) -> UsageSummary {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        UsageSummary {
+            total_requests: guard.total_requests,
+            public_requests: guard.public_requests,
+            bearer_requests: guard.bearer_requests,
+            rate_limited: guard.rate_limited,
+            recent_logs: guard.recent_logs.iter().cloned().collect(),
+        }
+    }
+}

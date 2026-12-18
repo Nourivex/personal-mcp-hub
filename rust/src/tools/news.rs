@@ -1,0 +1,528 @@
+use std::collections::HashSet;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use chrono::{Duration as ChronoDuration, Utc};
+use dom_smoothie::Readability;
+use htmd::HtmlToMarkdown;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::state::AppState;
+use crate::tools::ToolCallResult;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FeedItem {
+    pub title: String,
+    pub url: String,
+    pub source: String,
+    pub published_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<i64>,
+}
+
+fn hn_query_for_topic(topic: &str) -> &'static str {
+    match topic {
+        "ai-llm" => r#"LLM OR "AI agent" OR OpenAI OR Anthropic OR Gemini OR MCP"#,
+        "comfyui-genai" => r#"ComfyUI OR Stable Diffusion OR Flux OR "image generation" OR LoRA"#,
+        "golang-laravel" => r#"Golang OR "Go 1." OR Laravel OR PHP"#,
+        "cybersec" => "cybersecurity OR CVE OR vulnerability OR exploit OR pentest",
+        "linux-infra" => "Linux OR Docker OR Kubernetes OR Nginx OR Caddy OR VPS",
+        _ => "AI OR LLM OR Docker OR Linux OR Golang OR security",
+    }
+}
+
+fn gh_query_for_topic(topic: &str) -> &'static str {
+    match topic {
+        "ai-llm" => "llm OR mcp OR ai-agent",
+        "comfyui-genai" => "comfyui OR stable-diffusion",
+        "golang-laravel" => "language:go OR laravel",
+        "cybersec" => "security OR vulnerability",
+        "linux-infra" => "docker OR self-hosted OR linux",
+        _ => "stars:>50",
+    }
+}
+
+async fn fetch_hacker_news(client: &reqwest::Client, topic: &str, limit: usize) -> Vec<FeedItem> {
+    let q = urlencoding::encode(hn_query_for_topic(topic));
+    let url = format!("https://hn.algolia.com/api/v1/search_by_date?query={q}&tags=story&hitsPerPage={limit}");
+    let Ok(res) = client.get(&url).timeout(Duration::from_secs(10)).send().await else {
+        return Vec::new();
+    };
+    if !res.status().is_success() {
+        return Vec::new();
+    }
+
+    #[derive(Deserialize)]
+    struct HnResp {
+        hits: Option<Vec<HnHit>>,
+    }
+    #[derive(Deserialize)]
+    #[allow(non_snake_case)]
+    struct HnHit {
+        title: Option<String>,
+        url: Option<String>,
+        objectID: Option<String>,
+        created_at: Option<String>,
+        points: Option<i64>,
+    }
+
+    let Ok(data) = res.json::<HnResp>().await else {
+        return Vec::new();
+    };
+
+    data.hits
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|hit| {
+            let title = hit.title?;
+            let item_url = hit.url.filter(|u| !u.is_empty()).unwrap_or_else(|| {
+                format!(
+                    "https://news.ycombinator.com/item?id={}",
+                    hit.objectID.unwrap_or_default()
+                )
+            });
+            Some(FeedItem {
+                title,
+                url: item_url,
+                source: "Hacker News".to_string(),
+                published_at: hit.created_at.unwrap_or_else(|| Utc::now().to_rfc3339()),
+                score: Some(hit.points.unwrap_or(0)),
+            })
+        })
+        .collect()
+}
+
+async fn fetch_github_trending(client: &reqwest::Client, topic: &str, limit: usize) -> Vec<FeedItem> {
+    let since = (Utc::now() - ChronoDuration::days(7))
+        .format("%Y-%m-%d")
+        .to_string();
+    let q_raw = format!("{} created:>{since}", gh_query_for_topic(topic));
+    let q = urlencoding::encode(&q_raw);
+    let url = format!(
+        "https://api.github.com/search/repositories?q={q}&sort=stars&order=desc&per_page={limit}"
+    );
+    let Ok(res) = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "personal-mcp-hub/1.0")
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !res.status().is_success() {
+        return Vec::new();
+    }
+
+    #[derive(Deserialize)]
+    struct GhResp {
+        items: Option<Vec<GhRepo>>,
+    }
+    #[derive(Deserialize)]
+    struct GhRepo {
+        full_name: String,
+        description: Option<String>,
+        html_url: String,
+        created_at: String,
+        stargazers_count: i64,
+    }
+
+    let Ok(data) = res.json::<GhResp>().await else {
+        return Vec::new();
+    };
+
+    data.items
+        .unwrap_or_default()
+        .into_iter()
+        .map(|repo| {
+            let title = match repo.description {
+                Some(desc) if !desc.trim().is_empty() => format!("{} — {}", repo.full_name, desc),
+                _ => repo.full_name,
+            };
+            FeedItem {
+                title,
+                url: repo.html_url,
+                source: "GitHub".to_string(),
+                published_at: repo.created_at,
+                score: Some(repo.stargazers_count),
+            }
+        })
+        .collect()
+}
+
+async fn fetch_arxiv_ai(client: &reqwest::Client, limit: usize) -> Vec<FeedItem> {
+    let url = format!(
+        "https://export.arxiv.org/api/query?search_query=cat:cs.AI+OR+cat:cs.CL&sortBy=submittedDate&sortOrder=descending&max_results={limit}"
+    );
+    let Ok(res) = client.get(&url).timeout(Duration::from_secs(10)).send().await else {
+        return Vec::new();
+    };
+    if !res.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(xml) = res.text().await else {
+        return Vec::new();
+    };
+
+    static RE_ENTRY: OnceLock<Regex> = OnceLock::new();
+    static RE_TITLE: OnceLock<Regex> = OnceLock::new();
+    static RE_ID: OnceLock<Regex> = OnceLock::new();
+    static RE_PUB: OnceLock<Regex> = OnceLock::new();
+    static RE_WS: OnceLock<Regex> = OnceLock::new();
+
+    let re_entry = RE_ENTRY.get_or_init(|| Regex::new(r"(?s)<entry>(.*?)</entry>").unwrap());
+    let re_title = RE_TITLE.get_or_init(|| Regex::new(r"(?s)<title>(.*?)</title>").unwrap());
+    let re_id = RE_ID.get_or_init(|| Regex::new(r"(?s)<id>(.*?)</id>").unwrap());
+    let re_pub = RE_PUB.get_or_init(|| Regex::new(r"(?s)<published>(.*?)</published>").unwrap());
+    let re_ws = RE_WS.get_or_init(|| Regex::new(r"\s+").unwrap());
+
+    let mut items = Vec::new();
+    for cap in re_entry.captures_iter(&xml) {
+        let block = &cap[1];
+        let title = re_title
+            .captures(block)
+            .map(|c| re_ws.replace_all(c[1].trim(), " ").into_owned());
+        let link = re_id.captures(block).map(|c| c[1].trim().to_string());
+        let published = re_pub.captures(block).map(|c| c[1].trim().to_string());
+        if let (Some(t), Some(l)) = (title, link) {
+            if !t.is_empty() && !l.is_empty() {
+                items.push(FeedItem {
+                    title: t,
+                    url: l,
+                    source: "ArXiv cs.AI/cs.CL".to_string(),
+                    published_at: published.unwrap_or_else(|| Utc::now().to_rfc3339()),
+                    score: None,
+                });
+            }
+        }
+    }
+    items
+}
+
+pub async fn query_curated_tech_feed(state: &AppState, args: &Value) -> ToolCallResult {
+    let topic = args.get("topic").and_then(|v| v.as_str()).unwrap_or("all");
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(10)
+        .clamp(1, 25) as usize;
+
+    let cache_key = format!("feed:{topic}:{limit}");
+    if let Some(cached) = state.cache.get(&cache_key) {
+        return ToolCallResult::text(cached);
+    }
+
+    let include_arxiv = topic == "ai-llm" || topic == "all";
+    let (hn, gh, arxiv) = tokio::join!(
+        fetch_hacker_news(&state.http, topic, limit),
+        fetch_github_trending(&state.http, topic, limit.min(10)),
+        async {
+            if include_arxiv {
+                fetch_arxiv_ai(&state.http, limit.min(5)).await
+            } else {
+                Vec::new()
+            }
+        }
+    );
+
+    let mut merged = Vec::new();
+    let mut seen = HashSet::new();
+    for item in hn.into_iter().chain(gh).chain(arxiv) {
+        if seen.insert(item.url.clone()) {
+            merged.push(item);
+            if merged.len() >= limit {
+                break;
+            }
+        }
+    }
+
+    let payload = serde_json::to_string_pretty(&serde_json::json!({
+        "topic": topic,
+        "count": merged.len(),
+        "items": merged,
+    }))
+    .unwrap_or_else(|_| "{}".to_string());
+
+    if !merged.is_empty() {
+        state
+            .cache
+            .set(cache_key, payload.clone(), Duration::from_secs(300));
+    }
+
+    ToolCallResult::text(payload)
+}
+
+async fn extract_with_readability(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<Option<(String, String)>, String> {
+    let res = client
+        .get(url)
+        .header("User-Agent", "Mozilla/5.0 (compatible; PersonalMcpHub/1.0)")
+        .header("Accept", "text/html,application/xhtml+xml")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !res.status().is_success() {
+        return Ok(None);
+    }
+
+    let content_type = res
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body = res.text().await.map_err(|e| e.to_string())?;
+
+    if !content_type.contains("html") {
+        return Ok(Some((url.to_string(), body)));
+    }
+
+    let url_owned = url.to_string();
+    let parsed = tokio::task::spawn_blocking(move || -> Option<(String, String)> {
+        let mut reader = Readability::new(body, Some(&url_owned), None).ok()?;
+        let article = reader.parse().ok()?;
+        if article.text_content.trim().len() < 150 {
+            return None;
+        }
+        let converter = HtmlToMarkdown::new();
+        let md = converter.convert(&article.content.to_string()).ok()?;
+        let title = if article.title.trim().is_empty() {
+            url_owned
+        } else {
+            article.title
+        };
+        Some((title, md))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(parsed)
+}
+
+async fn extract_with_jina_reader(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let jina_url = format!("https://r.jina.ai/{url}");
+    let res = client
+        .get(&jina_url)
+        .header("Accept", "text/markdown")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !res.status().is_success() {
+        return Err(format!("Jina Reader fallback failed with HTTP {}", res.status().as_u16()));
+    }
+    res.text().await.map_err(|e| e.to_string())
+}
+
+pub async fn fetch_clean_web(state: &AppState, args: &Value) -> ToolCallResult {
+    let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if url.is_empty() || url::Url::parse(url).is_err() {
+        return ToolCallResult::error("Validasi gagal: url harus berupa URL yang valid.");
+    }
+    let max_chars = args
+        .get("max_chars")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(15000)
+        .max(1) as usize;
+
+    let cache_key = format!("web:{url}:{max_chars}");
+    if let Some(cached) = state.cache.get(&cache_key) {
+        return ToolCallResult::text(cached);
+    }
+
+    let mut extractor = "readability";
+    let mut title = url.to_string();
+    let mut markdown = String::new();
+
+    if let Ok(Some((t, md))) = extract_with_readability(&state.http, url).await {
+        title = t;
+        markdown = md;
+    }
+
+    if markdown.is_empty() {
+        extractor = "jina-reader";
+        match extract_with_jina_reader(&state.http, url).await {
+            Ok(md) => markdown = md,
+            Err(e) => return ToolCallResult::error(e),
+        }
+    }
+
+    let char_len = markdown.chars().count();
+    let truncated = char_len > max_chars;
+    let content = if truncated {
+        let head: String = markdown.chars().take(max_chars).collect();
+        format!("{head}\n\n...[truncated]")
+    } else {
+        markdown
+    };
+
+    let output = format!(
+        "# {title}\nSource: {url}\nExtractor: {extractor}\nTruncated: {truncated}\n\n{content}"
+    );
+    state
+        .cache
+        .set(cache_key, output.clone(), Duration::from_secs(600));
+
+    ToolCallResult::text(output)
+}
+
+pub async fn check_news_history(state: &AppState, args: &Value) -> ToolCallResult {
+    let days = args
+        .get("days")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(7)
+        .clamp(1, 30);
+    let keyword = args.get("keyword").and_then(|v| v.as_str());
+
+    match state.db.query_news_history(days, keyword).await {
+        Ok(rows) => ToolCallResult::json_pretty(&serde_json::json!({
+            "days": days,
+            "keyword": keyword,
+            "count": rows.len(),
+            "items": rows,
+        })),
+        Err(e) => ToolCallResult::error(e),
+    }
+}
+
+pub fn parse_rss_or_atom(xml: &str, source_url: &str, limit: usize) -> Vec<FeedItem> {
+    static RE_ITEM: OnceLock<Regex> = OnceLock::new();
+    static RE_ENTRY: OnceLock<Regex> = OnceLock::new();
+    static RE_TITLE: OnceLock<Regex> = OnceLock::new();
+    static RE_LINK_TAG: OnceLock<Regex> = OnceLock::new();
+    static RE_LINK_HREF: OnceLock<Regex> = OnceLock::new();
+    static RE_PUB: OnceLock<Regex> = OnceLock::new();
+    static RE_CDATA: OnceLock<Regex> = OnceLock::new();
+    static RE_WS: OnceLock<Regex> = OnceLock::new();
+
+    let re_item = RE_ITEM.get_or_init(|| Regex::new(r"(?s)<item(?:\s[^>]*)?>(.*?)</item>").unwrap());
+    let re_entry =
+        RE_ENTRY.get_or_init(|| Regex::new(r"(?s)<entry(?:\s[^>]*)?>(.*?)</entry>").unwrap());
+    let re_title =
+        RE_TITLE.get_or_init(|| Regex::new(r"(?s)<title(?:\s[^>]*)?>(.*?)</title>").unwrap());
+    let re_link_tag =
+        RE_LINK_TAG.get_or_init(|| Regex::new(r"(?s)<link(?:\s[^>]*)?>(.*?)</link>").unwrap());
+    let re_link_href = RE_LINK_HREF
+        .get_or_init(|| Regex::new(r#"(?i)<link[^>]*\bhref=["']([^"']+)["']"#).unwrap());
+    let re_pub = RE_PUB.get_or_init(|| {
+        Regex::new(r"(?s)<(?:pubDate|published|updated)(?:\s[^>]*)?>(.*?)</(?:pubDate|published|updated)>")
+            .unwrap()
+    });
+    let re_cdata = RE_CDATA.get_or_init(|| Regex::new(r"(?s)<!\[CDATA\[(.*?)\]\]>").unwrap());
+    let re_ws = RE_WS.get_or_init(|| Regex::new(r"\s+").unwrap());
+
+    let clean_text = |raw: &str| -> String {
+        let unwrapped = re_cdata.replace_all(raw.trim(), "$1");
+        re_ws.replace_all(unwrapped.trim(), " ").into_owned()
+    };
+
+    let mut items = Vec::new();
+    let is_rss = re_item.is_match(xml);
+    let captures: Vec<&str> = if is_rss {
+        re_item
+            .captures_iter(xml)
+            .filter_map(|c| c.get(1).map(|m| m.as_str()))
+            .collect()
+    } else {
+        re_entry
+            .captures_iter(xml)
+            .filter_map(|c| c.get(1).map(|m| m.as_str()))
+            .collect()
+    };
+
+    for block in captures.into_iter().take(limit) {
+        let title = re_title
+            .captures(block)
+            .map(|c| clean_text(&c[1]))
+            .unwrap_or_default();
+        let link = re_link_href
+            .captures(block)
+            .map(|c| c[1].trim().to_string())
+            .or_else(|| {
+                re_link_tag
+                    .captures(block)
+                    .map(|c| clean_text(&c[1]))
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| source_url.to_string());
+        let published_at = re_pub
+            .captures(block)
+            .map(|c| clean_text(&c[1]))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| Utc::now().to_rfc3339());
+
+        if !title.is_empty() {
+            items.push(FeedItem {
+                title,
+                url: link,
+                source: source_url.to_string(),
+                published_at,
+                score: None,
+            });
+        }
+    }
+
+    items
+}
+
+pub async fn fetch_rss_feed(state: &AppState, args: &Value) -> ToolCallResult {
+    let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if url.is_empty() || url::Url::parse(url).is_err() {
+        return ToolCallResult::error("Validasi gagal: url harus berupa URL RSS/Atom yang valid.");
+    }
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(10)
+        .clamp(1, 30) as usize;
+
+    let cache_key = format!("rss:{url}:{limit}");
+    if let Some(cached) = state.cache.get(&cache_key) {
+        return ToolCallResult::text(cached);
+    }
+
+    let res = match state
+        .http
+        .get(url)
+        .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml")
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return ToolCallResult::error(format!("Gagal mengambil RSS feed: {e}")),
+    };
+
+    if !res.status().is_success() {
+        return ToolCallResult::error(format!("RSS feed HTTP {}", res.status().as_u16()));
+    }
+
+    let xml = match res.text().await {
+        Ok(t) => t,
+        Err(e) => return ToolCallResult::error(format!("Gagal membaca body RSS: {e}")),
+    };
+
+    let items = parse_rss_or_atom(&xml, url, limit);
+    let payload = serde_json::to_string_pretty(&serde_json::json!({
+        "feed_url": url,
+        "count": items.len(),
+        "items": items,
+    }))
+    .unwrap_or_else(|_| "{}".to_string());
+
+    if !items.is_empty() {
+        state
+            .cache
+            .set(cache_key, payload.clone(), Duration::from_secs(300));
+    }
+
+    ToolCallResult::text(payload)
+}

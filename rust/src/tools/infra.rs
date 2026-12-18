@@ -1,0 +1,326 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use rustls_pki_types::ServerName;
+use serde::Serialize;
+use serde_json::Value;
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+use x509_parser::prelude::*;
+
+use crate::services::vault::get_user_vault_config;
+use crate::state::AppState;
+use crate::tools::ToolCallResult;
+
+#[derive(Debug, Clone, Serialize)]
+struct SslInfo {
+    valid: bool,
+    expires_at: Option<String>,
+    days_remaining: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct HealthCheckResult {
+    url: String,
+    ok: bool,
+    status_code: Option<u16>,
+    latency_ms: u128,
+    ssl: Option<SslInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+async fn check_ssl_certificate(hostname: &str, port: u16) -> SslInfo {
+    let mut root_store = RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(config));
+
+    let Ok(server_name) = ServerName::try_from(hostname.to_string()) else {
+        return SslInfo {
+            valid: false,
+            expires_at: None,
+            days_remaining: None,
+            error: Some("Invalid server name".to_string()),
+        };
+    };
+
+    let addr = format!("{hostname}:{port}");
+    let connect_fut = async {
+        let tcp = TcpStream::connect(&addr)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tls = connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (_, conn) = tls.get_ref();
+        let Some(certs) = conn.peer_certificates() else {
+            return Err("No certificate".to_string());
+        };
+        let Some(first) = certs.first() else {
+            return Err("No certificate".to_string());
+        };
+        let (_, x509) = parse_x509_certificate(first.as_ref())
+            .map_err(|e| format!("X509 parse error: {e}"))?;
+        let not_after_ts = x509.validity().not_after.timestamp();
+        let expires_dt = DateTime::<Utc>::from_timestamp(not_after_ts, 0)
+            .unwrap_or_else(Utc::now);
+        let days_remaining = (not_after_ts - Utc::now().timestamp()) / 86400;
+        Ok::<SslInfo, String>(SslInfo {
+            valid: days_remaining >= 0,
+            expires_at: Some(expires_dt.to_rfc3339()),
+            days_remaining: Some(days_remaining),
+            error: None,
+        })
+    };
+
+    match tokio::time::timeout(Duration::from_secs(5), connect_fut).await {
+        Ok(Ok(info)) => info,
+        Ok(Err(e)) => SslInfo {
+            valid: false,
+            expires_at: None,
+            days_remaining: None,
+            error: Some(e),
+        },
+        Err(_) => SslInfo {
+            valid: false,
+            expires_at: None,
+            days_remaining: None,
+            error: Some("TLS timeout".to_string()),
+        },
+    }
+}
+
+async fn check_single_target(client: &reqwest::Client, target_url: &str) -> HealthCheckResult {
+    let start = Instant::now();
+    let mut status_code = None;
+    let mut ok = false;
+    let mut error_msg = None;
+
+    match client
+        .get(target_url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        Ok(res) => {
+            status_code = Some(res.status().as_u16());
+            ok = res.status().is_success();
+        }
+        Err(e) => {
+            error_msg = Some(e.to_string());
+        }
+    }
+
+    let latency_ms = start.elapsed().as_millis();
+    let ssl = if let Ok(parsed) = url::Url::parse(target_url) {
+        if parsed.scheme() == "https" {
+            if let Some(host) = parsed.host_str() {
+                let port = parsed.port().unwrap_or(443);
+                Some(check_ssl_certificate(host, port).await)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    HealthCheckResult {
+        url: target_url.to_string(),
+        ok,
+        status_code,
+        latency_ms,
+        ssl,
+        error: error_msg,
+    }
+}
+
+pub async fn check_services_health(
+    state: &AppState,
+    user_id: Option<&str>,
+    args: &Value,
+) -> ToolCallResult {
+    let mut urls: Vec<String> = args
+        .get("targets")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if urls.is_empty() && user_id.is_some() {
+        if let Ok(Some(cfg)) =
+            get_user_vault_config(state.db.as_ref(), user_id, &state.env).await
+        {
+            urls = cfg.monitored_urls.unwrap_or_default();
+        }
+    }
+
+    if urls.is_empty() {
+        return ToolCallResult::json_pretty(&serde_json::json!({
+            "checked": 0,
+            "message": format!(
+                "Tidak ada URL target. Berikan parameter targets secara langsung atau atur MONITORED_URLS di {}/dashboard.",
+                state.env.public_base_url
+            ),
+            "results": [],
+        }));
+    }
+
+    let mut join_set = tokio::task::JoinSet::new();
+    for u in urls {
+        let client = state.http.clone();
+        join_set.spawn(async move { check_single_target(&client, &u).await });
+    }
+    let mut results = Vec::new();
+    while let Some(res) = join_set.join_next().await {
+        if let Ok(r) = res {
+            results.push(r);
+        }
+    }
+    let healthy = results.iter().filter(|r| r.ok).count();
+
+    ToolCallResult::json_pretty(&serde_json::json!({
+        "checked": results.len(),
+        "healthy": healthy,
+        "results": results,
+    }))
+}
+
+pub async fn trigger_n8n_webhook(
+    state: &AppState,
+    user_id: Option<&str>,
+    args: &Value,
+) -> ToolCallResult {
+    let webhook_path = args
+        .get("webhook_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if webhook_path.is_empty() {
+        return ToolCallResult::error("Validasi gagal: webhook_path wajib diisi.");
+    }
+    let payload = args.get("payload").cloned().unwrap_or_else(|| serde_json::json!({}));
+
+    let cfg = match get_user_vault_config(state.db.as_ref(), user_id, &state.env).await {
+        Ok(c) => c,
+        Err(e) => return ToolCallResult::error(e),
+    };
+
+    let Some(base_url) = cfg
+        .as_ref()
+        .and_then(|c| c.n8n_webhook_base_url.as_ref())
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return ToolCallResult::error(format!(
+            "Konfigurasi n8n (N8N_WEBHOOK_BASE_URL) belum diisi untuk akun Anda. Silakan atur di {}/dashboard terlebih dahulu.",
+            state.env.public_base_url
+        ));
+    };
+
+    let clean_path = webhook_path.trim_start_matches('/');
+    let target_url = if clean_path.starts_with("http://") || clean_path.starts_with("https://") {
+        clean_path.to_string()
+    } else if clean_path.starts_with("webhook/") {
+        format!("{base_url}/{clean_path}")
+    } else {
+        format!("{base_url}/webhook/{clean_path}")
+    };
+
+    let mut req = state
+        .http
+        .post(&target_url)
+        .timeout(Duration::from_secs(15))
+        .json(&payload);
+
+    if let Some(sec) = cfg
+        .as_ref()
+        .and_then(|c| c.n8n_webhook_secret.as_ref())
+        .filter(|s| !s.is_empty())
+    {
+        req = req.header("X-Webhook-Secret", sec);
+    }
+
+    let res = match req.send().await {
+        Ok(r) => r,
+        Err(e) => return ToolCallResult::error(e.to_string()),
+    };
+
+    let status_code = res.status().as_u16();
+    let ok = res.status().is_success();
+    let response_text = res.text().await.unwrap_or_default();
+    let parsed_body: Value = serde_json::from_str(&response_text)
+        .unwrap_or_else(|_| Value::String(response_text));
+
+    ToolCallResult::json_pretty(&serde_json::json!({
+        "url": target_url,
+        "status_code": status_code,
+        "ok": ok,
+        "response": parsed_body,
+    }))
+}
+
+pub async fn inspect_web_headers(state: &AppState, args: &Value) -> ToolCallResult {
+    let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if url.is_empty() || url::Url::parse(url).is_err() {
+        return ToolCallResult::error("Validasi gagal: url harus berupa URL yang valid.");
+    }
+
+    let start = Instant::now();
+    let res = match state
+        .http
+        .get(url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return ToolCallResult::error(format!("Gagal menghubungi {url}: {e}")),
+    };
+
+    let latency_ms = start.elapsed().as_millis();
+    let status_code = res.status().as_u16();
+    let final_url = res.url().to_string();
+
+    let mut headers_map = serde_json::Map::new();
+    for (k, v) in res.headers() {
+        if let Ok(val_str) = v.to_str() {
+            headers_map.insert(k.as_str().to_string(), Value::String(val_str.to_string()));
+        }
+    }
+
+    let security_headers = [
+        "strict-transport-security",
+        "content-security-policy",
+        "x-frame-options",
+        "x-content-type-options",
+        "referrer-policy",
+        "permissions-policy",
+    ];
+    let mut security_summary = serde_json::Map::new();
+    for h in security_headers {
+        security_summary.insert(h.to_string(), Value::Bool(res.headers().contains_key(h)));
+    }
+
+    ToolCallResult::json_pretty(&serde_json::json!({
+        "requested_url": url,
+        "final_url": final_url,
+        "status_code": status_code,
+        "latency_ms": latency_ms,
+        "security_headers_present": security_summary,
+        "headers": headers_map,
+    }))
+}

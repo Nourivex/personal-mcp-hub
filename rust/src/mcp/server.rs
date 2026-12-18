@@ -1,0 +1,321 @@
+use serde_json::{Value, json};
+
+use crate::state::AppState;
+use crate::tools::{ToolCallResult, infra, news, storage, telegram};
+
+pub fn list_tools_json(is_authenticated: bool) -> Vec<Value> {
+    let mut tools = vec![
+        json!({
+            "name": "query_curated_tech_feed",
+            "description": "Mengambil rilis dan artikel terbaru dari sumber primer terkurasi (Hacker News, GitHub, ArXiv AI).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "topic": {
+                        "type": "string",
+                        "enum": ["ai-llm", "comfyui-genai", "golang-laravel", "cybersec", "linux-infra", "all"],
+                        "default": "all",
+                        "description": "Topik riset"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 25,
+                        "default": 10,
+                        "description": "Jumlah item maksimum"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "fetch_clean_web",
+            "description": "Mengekstrak konten artikel atau dokumentasi web menjadi Markdown bersih menggunakan Readability + Markdown (dengan fallback Jina Reader).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "format": "uri",
+                        "description": "URL halaman web yang akan diekstrak"
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "default": 15000,
+                        "description": "Batas maksimum karakter Markdown yang dikembalikan"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "check_services_health",
+            "description": "Memeriksa status HTTP, waktu respons (ms), dan validitas sertifikat SSL dari daftar layanan web/API.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targets": {
+                        "type": "array",
+                        "items": { "type": "string", "format": "uri" },
+                        "description": "Daftar URL target; jika kosong menggunakan MONITORED_URLS dari profil /dashboard Anda"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "fetch_rss_feed",
+            "description": "Mengambil dan mem-parsing daftar artikel terbaru dari URL RSS 2.0 atau Atom feed (dengan cache 5 menit).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "format": "uri",
+                        "description": "URL RSS atau Atom feed"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 30,
+                        "default": 10,
+                        "description": "Jumlah maksimum item feed"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "inspect_web_headers",
+            "description": "Memeriksa HTTP status, final URL setelah redirect, latensi, serta daftar security/cache headers dari suatu endpoint.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "format": "uri",
+                        "description": "URL target yang akan diperiksa"
+                    }
+                }
+            }
+        }),
+    ];
+
+    if is_authenticated {
+        tools.extend([
+            json!({
+                "name": "check_news_history",
+                "description": "Mengambil daftar berita atau topik yang sudah dikirim dalam N hari terakhir agar AI tidak mengirimkan informasi duplikat.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "days": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 30,
+                            "default": 7,
+                            "description": "Rentang hari ke belakang (1-30)"
+                        },
+                        "keyword": {
+                            "type": "string",
+                            "description": "Kata kunci filter opsional"
+                        }
+                    }
+                }
+            }),
+            json!({
+                "name": "trigger_n8n_webhook",
+                "description": "Mengirimkan payload JSON terstruktur ke webhook n8n menggunakan konfigurasi terenkripsi dari /dashboard.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["webhook_path", "payload"],
+                    "properties": {
+                        "webhook_path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Path/ID webhook n8n yang terdaftar"
+                        },
+                        "payload": {
+                            "type": "object",
+                            "description": "Payload JSON yang dikirim ke webhook"
+                        }
+                    }
+                }
+            }),
+            json!({
+                "name": "send_telegram_digest",
+                "description": "Mengirim pesan, ringkasan berita, atau notifikasi langsung ke Telegram pengguna menggunakan konfigurasi terenkripsi dari /dashboard.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["title", "body_html"],
+                    "properties": {
+                        "title": { "type": "string", "minLength": 1, "description": "Judul utama pesan (diformat tebal)" },
+                        "body_html": { "type": "string", "minLength": 1, "description": "Isi pesan menggunakan tag HTML Telegram yang valid" },
+                        "category": { "type": "string", "enum": ["news", "alert", "blueprint", "chat"], "default": "chat" },
+                        "disable_preview": { "type": "boolean", "default": true },
+                        "news_items": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["url", "title"],
+                                "properties": {
+                                    "url": { "type": "string", "format": "uri" },
+                                    "title": { "type": "string", "minLength": 1 }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            json!({
+                "name": "get_telegram_inbox",
+                "description": "Membaca pesan balasan atau catatan yang dikirim pengguna melalui bot Telegram sejak sesi terakhir.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "unread_only": { "type": "boolean", "default": true },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 },
+                        "mark_as_read": { "type": "boolean", "default": true }
+                    }
+                }
+            }),
+            json!({
+                "name": "send_telegram_photo",
+                "description": "Mengirim gambar (dari URL atau base64) ke Telegram pengguna menggunakan konfigurasi terenkripsi dari /dashboard.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "photo_url": { "type": "string", "format": "uri" },
+                        "base64_data": { "type": "string" },
+                        "caption": { "type": "string" },
+                        "disable_notification": { "type": "boolean", "default": false }
+                    }
+                }
+            }),
+            json!({
+                "name": "send_telegram_document",
+                "description": "Mengirim file dokumen/kode (dari string teks atau base64) ke Telegram pengguna menggunakan konfigurasi terenkripsi dari /dashboard.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["filename"],
+                    "properties": {
+                        "filename": { "type": "string", "minLength": 1 },
+                        "content": { "type": "string" },
+                        "base64_data": { "type": "string" },
+                        "caption": { "type": "string" }
+                    }
+                }
+            }),
+            json!({
+                "name": "save_project_blueprint",
+                "description": "Menyimpan dokumen rencana proyek atau spesifikasi teknis dalam format Markdown ke Supabase (mcp_project_blueprints) dengan penomoran versi otomatis.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["slug", "title", "markdown_content"],
+                    "properties": {
+                        "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+                        "title": { "type": "string", "minLength": 1 },
+                        "markdown_content": { "type": "string", "minLength": 1 },
+                        "notify_telegram": { "type": "boolean", "default": true }
+                    }
+                }
+            }),
+            json!({
+                "name": "list_project_blueprints",
+                "description": "Menampilkan daftar blueprint/catatan proyek yang tersimpan di Supabase (mcp_project_blueprints).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "slug": { "type": "string", "description": "Filter opsional berdasarkan slug proyek" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
+                    }
+                }
+            }),
+            json!({
+                "name": "read_project_blueprint",
+                "description": "Membaca isi Markdown lengkap dari blueprint/catatan proyek di Supabase berdasarkan slug (versi terbaru atau versi tertentu).",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["slug"],
+                    "properties": {
+                        "slug": { "type": "string", "minLength": 1 },
+                        "version": { "type": "integer", "minimum": 1, "description": "Versi opsional; jika kosong ambil versi terbaru" }
+                    }
+                }
+            }),
+        ]);
+    }
+
+    tools
+}
+
+pub async fn call_tool(
+    state: &AppState,
+    is_authenticated: bool,
+    user_id: Option<&str>,
+    name: &str,
+    args: &Value,
+) -> Result<ToolCallResult, (i64, String)> {
+    match name {
+        "query_curated_tech_feed" => Ok(news::query_curated_tech_feed(state, args).await),
+        "fetch_clean_web" => Ok(news::fetch_clean_web(state, args).await),
+        "fetch_rss_feed" => Ok(news::fetch_rss_feed(state, args).await),
+        "check_services_health" => Ok(infra::check_services_health(state, user_id, args).await),
+        "inspect_web_headers" => Ok(infra::inspect_web_headers(state, args).await),
+        "check_news_history" if is_authenticated => Ok(news::check_news_history(state, args).await),
+        "trigger_n8n_webhook" if is_authenticated => {
+            Ok(infra::trigger_n8n_webhook(state, user_id, args).await)
+        }
+        "send_telegram_digest" if is_authenticated => {
+            Ok(telegram::send_telegram_digest(state, user_id, args).await)
+        }
+        "get_telegram_inbox" if is_authenticated => {
+            Ok(telegram::get_telegram_inbox(state, user_id, args).await)
+        }
+        "send_telegram_photo" if is_authenticated => {
+            Ok(telegram::tool_send_telegram_photo(state, user_id, args).await)
+        }
+        "send_telegram_document" if is_authenticated => {
+            Ok(telegram::tool_send_telegram_document(state, user_id, args).await)
+        }
+        "save_project_blueprint" if is_authenticated => {
+            Ok(storage::save_project_blueprint(state, args).await)
+        }
+        "list_project_blueprints" if is_authenticated => {
+            Ok(storage::list_project_blueprints(state, args).await)
+        }
+        "read_project_blueprint" if is_authenticated => {
+            Ok(storage::read_project_blueprint(state, args).await)
+        }
+        _ => Err((-32601, format!("Tool not found or requires authentication: {name}"))),
+    }
+}
+
+pub fn build_initialize_result(state: &AppState, client_protocol: Option<&str>) -> Value {
+    let mut icons = Vec::new();
+    if let Some(data_uri) = &state.icon_data_uri {
+        icons.push(json!({
+            "src": data_uri,
+            "mimeType": "image/png",
+            "sizes": ["256x256"],
+        }));
+    }
+    icons.push(json!({
+        "src": format!("{}/icon.png?v=2", state.env.public_base_url),
+        "mimeType": "image/png",
+        "sizes": ["256x256"],
+    }));
+
+    let protocol_version = client_protocol.unwrap_or("2025-03-26");
+    json!({
+        "protocolVersion": protocol_version,
+        "capabilities": {
+            "tools": {}
+        },
+        "serverInfo": {
+            "name": "personal-mcp-hub",
+            "version": "1.0.0",
+            "icons": icons,
+        }
+    })
+}
