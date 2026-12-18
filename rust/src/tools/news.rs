@@ -642,10 +642,10 @@ pub async fn fetch_github_repo_info(
         if let Ok(r) = state.http.get(&html_url).timeout(Duration::from_secs(8)).send().await {
             if r.status().is_success() {
                 if let Ok(html) = r.text().await {
-                    if let Some(idx) = html.find("<meta name=\"description\" content=\"") {
-                        let rest = &html[idx + 36..];
-                        if let Some(end) = rest.find('"') {
-                            description_fallback = Some(rest[..end].to_string());
+                    let needle = r#"<meta name="description" content=""#;
+                    if let Some((_, rest)) = html.split_once(needle) {
+                        if let Some((desc, _)) = rest.split_once('"') {
+                            description_fallback = Some(desc.to_string());
                         }
                     }
                 }
