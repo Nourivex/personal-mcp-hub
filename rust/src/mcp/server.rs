@@ -226,13 +226,14 @@ pub fn list_tools_json(is_authenticated: bool) -> Vec<Value> {
         }),
         json!({
             "name": "generate_qr_code",
-            "description": "Membuat URL gambar QR Code presisi dan embed Markdown untuk teks atau tautan apa saja. PENTING: Selalu gunakan tool ini untuk membuat QR Code yang valid (JANGAN gunakan image generator AI). Untuk mengirim ke Telegram, teruskan 'qr_image_url' ke 'send_telegram_photo'.",
+            "description": "Membuat URL gambar QR Code presisi dan embed Markdown untuk teks atau tautan apa saja. PENTING: Selalu gunakan tool ini untuk membuat QR Code yang valid (JANGAN gunakan image generator AI). Jika user terautentikasi dan ingin QR dikirim ke Telegram, set 'send_to_telegram: true' agar gambar QR beserta link-nya otomatis terkirim sekaligus.",
             "inputSchema": {
                 "type": "object",
                 "required": ["data"],
                 "properties": {
                     "data": { "type": "string", "minLength": 1, "description": "Teks atau URL untuk QR Code" },
-                    "size": { "type": "integer", "minimum": 64, "maximum": 1000, "default": 256, "description": "Ukuran piksel" }
+                    "size": { "type": "integer", "minimum": 64, "maximum": 1000, "default": 256, "description": "Ukuran piksel" },
+                    "send_to_telegram": { "type": "boolean", "default": false, "description": "Jika true dan user login, otomatis kirim gambar QR + link ke Telegram" }
                 }
             }
         }),
@@ -445,7 +446,7 @@ pub async fn call_tool(
         "get_weather_forecast" => Ok(utility::get_weather_forecast(state, args).await),
         "fetch_youtube_info" => Ok(utility::fetch_youtube_info(state, args).await),
         "get_world_time" => Ok(utility::get_world_time(args)),
-        "generate_qr_code" => Ok(utility::generate_qr_code(args)),
+        "generate_qr_code" => Ok(utility::generate_qr_code(state, user_id, args).await),
         "check_news_history" if is_authenticated => Ok(news::check_news_history(state, args).await),
         "trigger_n8n_webhook" if is_authenticated => {
             Ok(infra::trigger_n8n_webhook(state, user_id, args).await)

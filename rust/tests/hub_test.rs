@@ -1080,8 +1080,8 @@ fn test_parse_github_repo_slug() {
     assert_eq!(parse_github_repo_slug("invalid"), None);
 }
 
-#[test]
-fn test_utility_tools_world_time_qr_and_youtube_id() {
+#[tokio::test]
+async fn test_utility_tools_world_time_qr_and_youtube_id() {
     use personal_mcp_hub::tools::utility::{
         extract_youtube_video_id, generate_qr_code, get_world_time,
     };
@@ -1099,7 +1099,8 @@ fn test_utility_tools_world_time_qr_and_youtube_id() {
     assert!(time_res.is_error.is_none());
     assert!(time_res.content[0].text.contains("Asia/Jakarta"));
 
-    let qr_res = generate_qr_code(&json!({ "data": "https://nour.web.id", "size": 300 }));
+    let (_, state, _) = setup_app(60);
+    let qr_res = generate_qr_code(&state, None, &json!({ "data": "https://nour.web.id", "size": 300 })).await;
     assert!(qr_res.is_error.is_none());
     assert!(qr_res.content[0].text.contains("300x300"));
 }

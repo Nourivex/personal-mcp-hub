@@ -4,6 +4,8 @@ use chrono::Utc;
 use chrono_tz::Tz;
 use serde_json::{Value, json};
 
+use crate::services::telegram_bot::{SendTelegramPhotoOptions, escape_html, send_telegram_photo};
+use crate::services::vault::get_user_vault_config;
 use crate::state::AppState;
 use crate::tools::ToolCallResult;
 
@@ -280,7 +282,11 @@ pub fn get_world_time(args: &Value) -> ToolCallResult {
     }))
 }
 
-pub fn generate_qr_code(args: &Value) -> ToolCallResult {
+pub async fn generate_qr_code(
+    state: &AppState,
+    user_id: Option<&str>,
+    args: &Value,
+) -> ToolCallResult {
     let data = args.get("data").and_then(|v| v.as_str()).unwrap_or("").trim();
     if data.is_empty() {
         return ToolCallResult::error("Validasi gagal: parameter 'data' wajib diisi.");
@@ -290,6 +296,10 @@ pub fn generate_qr_code(args: &Value) -> ToolCallResult {
         .and_then(|v| v.as_u64())
         .unwrap_or(256)
         .clamp(64, 1000);
+    let send_to_telegram = args
+        .get("send_to_telegram")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let qr_url = format!(
         "https://api.qrserver.com/v1/create-qr-code/?size={}x{}&data={}",
@@ -298,10 +308,58 @@ pub fn generate_qr_code(args: &Value) -> ToolCallResult {
         urlencoding::encode(data)
     );
 
+    let mut telegram_sent = false;
+    let mut telegram_message_id: Option<i64> = None;
+    let mut telegram_note: Option<String> = None;
+
+    if send_to_telegram {
+        if let Ok(Some(cfg)) = get_user_vault_config(state.db.as_ref(), user_id, &state.env).await {
+            if let (Some(bot_token), Some(chat_id)) = (
+                cfg.telegram_bot_token.as_deref().filter(|s| !s.is_empty()),
+                cfg.telegram_chat_id.as_deref().filter(|s| !s.is_empty()),
+            ) {
+                let caption = format!(
+                    "<b>QR Code ({size}x{size})</b>\nTarget: <code>{}</code>\nLink QR: <a href=\"{}\">Buka Gambar QR</a>",
+                    escape_html(data),
+                    escape_html(&qr_url)
+                );
+                match send_telegram_photo(
+                    &state.http,
+                    &state.env,
+                    SendTelegramPhotoOptions {
+                        photo_url: Some(&qr_url),
+                        base64_data: None,
+                        caption: Some(&caption),
+                        disable_notification: false,
+                        chat_id: Some(chat_id),
+                        bot_token: Some(bot_token),
+                    },
+                )
+                .await
+                {
+                    Ok(res) => {
+                        telegram_sent = true;
+                        telegram_message_id = Some(res.message_id);
+                    }
+                    Err(e) => {
+                        telegram_note = Some(format!("Gagal kirim ke Telegram: {e}"));
+                    }
+                }
+            } else {
+                telegram_note = Some("Telegram Bot Token / Chat ID belum diatur di /dashboard.".to_string());
+            }
+        } else {
+            telegram_note = Some("Login via /mcp/oauth untuk mengirim QR otomatis ke Telegram.".to_string());
+        }
+    }
+
     ToolCallResult::json_pretty(&json!({
         "data": data,
         "size": format!("{size}x{size}"),
         "qr_image_url": qr_url,
         "markdown_embed": format!("![QR Code]({qr_url})"),
+        "telegram_sent": telegram_sent,
+        "telegram_message_id": telegram_message_id,
+        "telegram_note": telegram_note,
     }))
 }
