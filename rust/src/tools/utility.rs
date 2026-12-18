@@ -88,6 +88,12 @@ pub async fn get_weather_forecast(state: &AppState, args: &Value) -> ToolCallRes
         Ok(r) => r,
         Err(e) => return ToolCallResult::error(format!("Gagal geocoding kota: {e}")),
     };
+    if !geo_res.status().is_success() {
+        return ToolCallResult::error(format!(
+            "Open-Meteo Geocoding HTTP {}",
+            geo_res.status().as_u16()
+        ));
+    }
     let geo: Value = geo_res.json().await.unwrap_or(Value::Null);
     let Some(loc) = geo.get("results").and_then(|r| r.as_array()).and_then(|a| a.first()) else {
         return ToolCallResult::error(format!("Kota '{city}' tidak ditemukan."));
@@ -101,28 +107,62 @@ pub async fn get_weather_forecast(state: &AppState, args: &Value) -> ToolCallRes
     let fc_url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=3&timezone=auto"
     );
-    let fc_res = match state.http.get(&fc_url).timeout(Duration::from_secs(10)).send().await {
-        Ok(r) => r,
-        Err(e) => return ToolCallResult::error(format!("Gagal mengambil prakiraan cuaca: {e}")),
-    };
-    let fc: Value = match fc_res.json().await {
-        Ok(v) => v,
-        Err(e) => return ToolCallResult::error(format!("Gagal parse cuaca JSON: {e}")),
+
+    let mut weather_payload: Option<Value> = None;
+    if let Ok(fc_res) = state.http.get(&fc_url).timeout(Duration::from_secs(10)).send().await {
+        if fc_res.status().is_success() {
+            if let Ok(fc) = fc_res.json::<Value>().await {
+                if fc.get("current").is_some() && fc.get("daily").is_some() {
+                    weather_payload = Some(json!({
+                        "provider": "open-meteo",
+                        "location": {
+                            "name": resolved_name,
+                            "country": country,
+                            "latitude": lat,
+                            "longitude": lon,
+                            "timezone": fc.get("timezone"),
+                        },
+                        "current": fc.get("current"),
+                        "daily_3_days": fc.get("daily"),
+                    }));
+                }
+            }
+        }
+    }
+
+    // Fallback ke wttr.in jika Open-Meteo rate-limit (429) atau gagal
+    if weather_payload.is_none() {
+        let wttr_url = format!("https://wttr.in/{}?format=j1", urlencoding::encode(city));
+        if let Ok(w_res) = state.http.get(&wttr_url).timeout(Duration::from_secs(10)).send().await {
+            if w_res.status().is_success() {
+                if let Ok(w) = w_res.json::<Value>().await {
+                    let cur = w.get("current_condition").and_then(|c| c.as_array()).and_then(|a| a.first());
+                    let days = w.get("weather").and_then(|d| d.as_array()).map(|a| a.iter().take(3).cloned().collect::<Vec<_>>());
+                    if cur.is_some() {
+                        weather_payload = Some(json!({
+                            "provider": "wttr.in",
+                            "location": {
+                                "name": resolved_name,
+                                "country": country,
+                                "latitude": lat,
+                                "longitude": lon,
+                            },
+                            "current": cur,
+                            "daily_3_days": days,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(final_val) = weather_payload else {
+        return ToolCallResult::error(
+            "Gagal mengambil data cuaca dari Open-Meteo dan fallback wttr.in.",
+        );
     };
 
-    let output = serde_json::to_string_pretty(&json!({
-        "location": {
-            "name": resolved_name,
-            "country": country,
-            "latitude": lat,
-            "longitude": lon,
-            "timezone": fc.get("timezone"),
-        },
-        "current": fc.get("current"),
-        "daily_3_days": fc.get("daily"),
-    }))
-    .unwrap_or_else(|_| "{}".to_string());
-
+    let output = serde_json::to_string_pretty(&final_val).unwrap_or_else(|_| "{}".to_string());
     state
         .cache
         .set(cache_key, output.clone(), Duration::from_secs(900));
