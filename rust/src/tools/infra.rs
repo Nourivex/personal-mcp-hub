@@ -407,3 +407,127 @@ pub async fn dns_lookup(state: &AppState, args: &Value) -> ToolCallResult {
         "answers": answers,
     }))
 }
+
+pub async fn lookup_ip_info(state: &AppState, args: &Value) -> ToolCallResult {
+    let ip = args.get("ip").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if ip.is_empty() {
+        return ToolCallResult::error("Validasi gagal: parameter 'ip' wajib diisi.");
+    }
+
+    let cache_key = format!("ipinfo:{ip}");
+    if let Some(cached) = state.cache.get(&cache_key) {
+        return ToolCallResult::text(cached);
+    }
+
+    let url = format!("https://ipwho.is/{}", urlencoding::encode(ip));
+    let res = match state.http.get(&url).timeout(Duration::from_secs(10)).send().await {
+        Ok(r) => r,
+        Err(e) => return ToolCallResult::error(format!("Gagal query IP info: {e}")),
+    };
+    if !res.status().is_success() {
+        return ToolCallResult::error(format!("IPWhois HTTP {}", res.status().as_u16()));
+    }
+    let v: Value = match res.json().await {
+        Ok(j) => j,
+        Err(e) => return ToolCallResult::error(format!("Gagal parse IP JSON: {e}")),
+    };
+    if v.get("success").and_then(|b| b.as_bool()) == Some(false) {
+        let msg = v
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("IP tidak valid");
+        return ToolCallResult::error(format!("IP lookup gagal: {msg}"));
+    }
+
+    let output = serde_json::to_string_pretty(&serde_json::json!({
+        "ip": v.get("ip"),
+        "type": v.get("type"),
+        "country": v.get("country"),
+        "country_code": v.get("country_code"),
+        "region": v.get("region"),
+        "city": v.get("city"),
+        "isp": v.get("connection").and_then(|c| c.get("isp")),
+        "org": v.get("connection").and_then(|c| c.get("org")),
+        "asn": v.get("connection").and_then(|c| c.get("asn")),
+        "timezone": v.get("timezone").and_then(|t| t.get("id")),
+    }))
+    .unwrap_or_else(|_| "{}".to_string());
+
+    state
+        .cache
+        .set(cache_key, output.clone(), Duration::from_secs(600));
+    ToolCallResult::text(output)
+}
+
+pub async fn expand_short_url(state: &AppState, args: &Value) -> ToolCallResult {
+    let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if url.is_empty() || url::Url::parse(url).is_err() {
+        return ToolCallResult::error("Validasi gagal: url harus berupa URL yang valid.");
+    }
+
+    let no_redirect_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("PersonalMcpHub/1.0")
+        .build()
+        .unwrap_or_else(|_| state.http.clone());
+
+    let mut current = url.to_string();
+    let mut hops = Vec::new();
+
+    for _ in 0..10 {
+        let res = match no_redirect_client
+            .head(&current)
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => {
+                // Fallback to GET if HEAD fails
+                match no_redirect_client
+                    .get(&current)
+                    .timeout(Duration::from_secs(8))
+                    .send()
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return ToolCallResult::error(format!("Gagal menelusuri URL: {e}"));
+                    }
+                }
+            }
+        };
+
+        let status = res.status().as_u16();
+        let location = res
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+
+        hops.push(serde_json::json!({
+            "url": current,
+            "status_code": status,
+        }));
+
+        if (300..400).contains(&status) {
+            if let Some(loc) = location {
+                let next_url = if let Ok(base) = url::Url::parse(&current) {
+                    base.join(&loc).map(|u| u.to_string()).unwrap_or(loc)
+                } else {
+                    loc
+                };
+                current = next_url;
+                continue;
+            }
+        }
+        break;
+    }
+
+    ToolCallResult::json_pretty(&serde_json::json!({
+        "original_url": url,
+        "final_url": current,
+        "total_hops": hops.len(),
+        "hops": hops,
+    }))
+}

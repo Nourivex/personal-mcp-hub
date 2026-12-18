@@ -412,7 +412,7 @@ async fn test_zero_friction_public_mcp_and_auth_rejection() {
     assert_eq!(list_resp.status(), StatusCode::OK);
     let body = read_body_json(list_resp).await;
     let tools = body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 17);
 }
 
 #[tokio::test]
@@ -457,7 +457,7 @@ async fn test_authenticated_mcp_lists_all_10_tools() {
         .unwrap();
     let body = read_body_json(list_resp).await;
     let tools = body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 26);
 }
 
 #[tokio::test]
@@ -1060,4 +1060,28 @@ fn test_parse_github_repo_slug() {
         Some(("Nourivex".to_string(), "personal-mcp-hub".to_string()))
     );
     assert_eq!(parse_github_repo_slug("invalid"), None);
+}
+
+#[test]
+fn test_utility_tools_world_time_qr_and_youtube_id() {
+    use personal_mcp_hub::tools::utility::{
+        extract_youtube_video_id, generate_qr_code, get_world_time,
+    };
+
+    assert_eq!(
+        extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+        Some("dQw4w9WgXcQ".to_string())
+    );
+    assert_eq!(
+        extract_youtube_video_id("https://youtu.be/dQw4w9WgXcQ"),
+        Some("dQw4w9WgXcQ".to_string())
+    );
+
+    let time_res = get_world_time(&json!({ "timezone": "Asia/Jakarta" }));
+    assert!(time_res.is_error.is_none());
+    assert!(time_res.content[0].text.contains("Asia/Jakarta"));
+
+    let qr_res = generate_qr_code(&json!({ "data": "https://nour.web.id", "size": 300 }));
+    assert!(qr_res.is_error.is_none());
+    assert!(qr_res.content[0].text.contains("300x300"));
 }

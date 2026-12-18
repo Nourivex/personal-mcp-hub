@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use crate::state::AppState;
-use crate::tools::{ToolCallResult, infra, news, storage, telegram};
+use crate::tools::{ToolCallResult, infra, news, storage, telegram, utility};
 
 pub fn list_tools_json(is_authenticated: bool) -> Vec<Value> {
     let mut tools = vec![
@@ -180,6 +180,97 @@ pub fn list_tools_json(is_authenticated: bool) -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "convert_currency",
+            "description": "Konversi mata uang real-time (misal USD ke IDR, EUR, JPY) via API kurs publik.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "amount": { "type": "number", "default": 1.0, "description": "Jumlah nominal" },
+                    "from": { "type": "string", "default": "USD", "description": "Kode mata uang asal (3 huruf ISO)" },
+                    "to": { "type": "string", "default": "IDR", "description": "Kode mata uang tujuan (3 huruf ISO)" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_weather_forecast",
+            "description": "Mengambil cuaca saat ini dan prakiraan 3 hari untuk kota mana saja via Open-Meteo.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["city"],
+                "properties": {
+                    "city": { "type": "string", "minLength": 1, "description": "Nama kota (misal Tegal, Jakarta, Tokyo)" }
+                }
+            }
+        }),
+        json!({
+            "name": "fetch_youtube_info",
+            "description": "Mengambil metadata video YouTube (judul, channel, thumbnail) dari URL atau Video ID.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string", "minLength": 1, "description": "URL YouTube atau Video ID" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_world_time",
+            "description": "Mengambil waktu saat ini pada zona waktu IANA tertentu (default Asia/Jakarta) beserta Unix timestamp.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "timezone": { "type": "string", "default": "Asia/Jakarta", "description": "Timezone IANA (misal Asia/Jakarta, UTC, Asia/Tokyo)" }
+                }
+            }
+        }),
+        json!({
+            "name": "generate_qr_code",
+            "description": "Membuat URL gambar QR Code dan embed Markdown untuk teks atau tautan apa saja.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["data"],
+                "properties": {
+                    "data": { "type": "string", "minLength": 1, "description": "Teks atau URL untuk QR Code" },
+                    "size": { "type": "integer", "minimum": 64, "maximum": 1000, "default": 256, "description": "Ukuran piksel" }
+                }
+            }
+        }),
+        json!({
+            "name": "lookup_ip_info",
+            "description": "Mengecek geolokasi, ISP, ASN, dan zona waktu dari sebuah alamat IP publik.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["ip"],
+                "properties": {
+                    "ip": { "type": "string", "minLength": 1, "description": "Alamat IPv4 atau IPv6" }
+                }
+            }
+        }),
+        json!({
+            "name": "expand_short_url",
+            "description": "Menelusuri rantai redirect tautan singkat (bit.ly, t.co, s.id, dll.) untuk melihat URL tujuan akhir secara aman.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string", "format": "uri", "description": "URL singkat yang ingin diperiksa" }
+                }
+            }
+        }),
+        json!({
+            "name": "check_package_vulnerabilities",
+            "description": "Mengecek kerentanan keamanan (CVE/GHSA) pada paket npm, PyPI, crates.io, Go, atau detail CVE ID via OSV.dev.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cve_id": { "type": "string", "description": "Opsional: ID kerentanan spesifik (misal CVE-2024-3094 atau GHSA-...)" },
+                    "ecosystem": { "type": "string", "description": "npm, PyPI, crates.io, Go, atau Packagist" },
+                    "package": { "type": "string", "description": "Nama paket" },
+                    "version": { "type": "string", "description": "Versi opsional paket" }
+                }
+            }
+        }),
     ];
 
     if is_authenticated {
@@ -347,6 +438,14 @@ pub async fn call_tool(
         "check_services_health" => Ok(infra::check_services_health(state, user_id, args).await),
         "inspect_web_headers" => Ok(infra::inspect_web_headers(state, args).await),
         "dns_lookup" => Ok(infra::dns_lookup(state, args).await),
+        "lookup_ip_info" => Ok(infra::lookup_ip_info(state, args).await),
+        "expand_short_url" => Ok(infra::expand_short_url(state, args).await),
+        "check_package_vulnerabilities" => Ok(news::check_package_vulnerabilities(state, args).await),
+        "convert_currency" => Ok(utility::convert_currency(state, args).await),
+        "get_weather_forecast" => Ok(utility::get_weather_forecast(state, args).await),
+        "fetch_youtube_info" => Ok(utility::fetch_youtube_info(state, args).await),
+        "get_world_time" => Ok(utility::get_world_time(args)),
+        "generate_qr_code" => Ok(utility::generate_qr_code(args)),
         "check_news_history" if is_authenticated => Ok(news::check_news_history(state, args).await),
         "trigger_n8n_webhook" if is_authenticated => {
             Ok(infra::trigger_n8n_webhook(state, user_id, args).await)

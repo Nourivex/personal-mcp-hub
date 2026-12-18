@@ -861,3 +861,121 @@ pub async fn fetch_wikipedia_summary(state: &AppState, args: &Value) -> ToolCall
         .set(cache_key, output.clone(), Duration::from_secs(600));
     ToolCallResult::text(output)
 }
+
+pub async fn check_package_vulnerabilities(state: &AppState, args: &Value) -> ToolCallResult {
+    let cve_id = args
+        .get("cve_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ecosystem = args
+        .get("ecosystem")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let package = args
+        .get("package")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let version = args
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(id) = cve_id {
+        let cache_key = format!("osv:id:{id}");
+        if let Some(cached) = state.cache.get(&cache_key) {
+            return ToolCallResult::text(cached);
+        }
+        let url = format!("https://api.osv.dev/v1/vulns/{}", urlencoding::encode(id));
+        let res = match state.http.get(&url).timeout(Duration::from_secs(10)).send().await {
+            Ok(r) => r,
+            Err(e) => return ToolCallResult::error(format!("Gagal query OSV.dev: {e}")),
+        };
+        if !res.status().is_success() {
+            return ToolCallResult::error(format!("OSV.dev HTTP {}", res.status().as_u16()));
+        }
+        let v: Value = res.json().await.unwrap_or(Value::Null);
+        let output = serde_json::to_string_pretty(&json!({
+            "id": v.get("id"),
+            "summary": v.get("summary"),
+            "details": v.get("details"),
+            "severity": v.get("severity"),
+            "published": v.get("published"),
+            "modified": v.get("modified"),
+            "references": v.get("references").and_then(|r| r.as_array()).map(|a| a.iter().take(5).cloned().collect::<Vec<_>>()),
+        }))
+        .unwrap_or_else(|_| "{}".to_string());
+        state
+            .cache
+            .set(cache_key, output.clone(), Duration::from_secs(600));
+        return ToolCallResult::text(output);
+    }
+
+    let (Some(eco), Some(pkg)) = (ecosystem, package) else {
+        return ToolCallResult::error(
+            "Validasi gagal: berikan 'cve_id' atau kombinasi 'ecosystem' + 'package'.",
+        );
+    };
+
+    let osv_eco = match eco.to_lowercase().as_str() {
+        "npm" => "npm",
+        "pypi" => "PyPI",
+        "crates" | "crates.io" | "cargo" => "crates.io",
+        "go" | "golang" => "Go",
+        "packagist" | "composer" => "Packagist",
+        _ => eco,
+    };
+
+    let mut query_body = json!({
+        "package": {
+            "name": pkg,
+            "ecosystem": osv_eco,
+        }
+    });
+    if let Some(ver) = version {
+        query_body["version"] = Value::String(ver.to_string());
+    }
+
+    let res = match state
+        .http
+        .post("https://api.osv.dev/v1/query")
+        .json(&query_body)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return ToolCallResult::error(format!("Gagal query OSV.dev: {e}")),
+    };
+    if !res.status().is_success() {
+        return ToolCallResult::error(format!("OSV.dev HTTP {}", res.status().as_u16()));
+    }
+    let data: Value = res.json().await.unwrap_or(Value::Null);
+    let vulns: Vec<Value> = data
+        .get("vulns")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .take(15)
+        .map(|v| {
+            json!({
+                "id": v.get("id"),
+                "summary": v.get("summary"),
+                "published": v.get("published"),
+                "severity": v.get("severity"),
+            })
+        })
+        .collect();
+
+    ToolCallResult::json_pretty(&json!({
+        "ecosystem": osv_eco,
+        "package": pkg,
+        "version": version,
+        "vulnerability_count": vulns.len(),
+        "vulnerabilities": vulns,
+    }))
+}

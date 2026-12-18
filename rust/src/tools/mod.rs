@@ -2,6 +2,7 @@ pub mod infra;
 pub mod news;
 pub mod storage;
 pub mod telegram;
+pub mod utility;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

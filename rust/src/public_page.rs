@@ -65,6 +65,54 @@ fn tool_copy(name: &str) -> Option<LocalizedToolCopy> {
             en_desc: "Query A, AAAA, CNAME, MX, TXT, or NS DNS records for any domain.",
             id_desc: "Mengecek DNS record A, AAAA, CNAME, MX, TXT, atau NS suatu domain.",
         }),
+        "convert_currency" => Some(LocalizedToolCopy {
+            en_title: "Real-Time Currency Converter",
+            id_title: "Konversi Mata Uang Real-Time",
+            en_desc: "Convert amounts between global currencies (USD, IDR, EUR, JPY, etc.) using live exchange rates.",
+            id_desc: "Mengonversi nominal antar mata uang dunia (USD, IDR, EUR, JPY, dll.) dengan kurs terkini.",
+        }),
+        "get_weather_forecast" => Some(LocalizedToolCopy {
+            en_title: "City Weather & 3-Day Forecast",
+            id_title: "Cuaca Kota & Prakiraan 3 Hari",
+            en_desc: "Get current weather conditions and 3-day forecasts for any city via Open-Meteo.",
+            id_desc: "Mengambil kondisi cuaca terkini dan prakiraan 3 hari untuk kota mana saja.",
+        }),
+        "fetch_youtube_info" => Some(LocalizedToolCopy {
+            en_title: "YouTube Video Metadata",
+            id_title: "Metadata Video YouTube",
+            en_desc: "Fetch video title, channel name, and thumbnail URL from any YouTube link or ID.",
+            id_desc: "Mengambil judul video, nama channel, dan URL thumbnail dari link atau ID YouTube.",
+        }),
+        "get_world_time" => Some(LocalizedToolCopy {
+            en_title: "World Time & Timezone Converter",
+            id_title: "Jam Dunia & Zona Waktu",
+            en_desc: "Get the current time, formatted date, and Unix timestamp for any IANA timezone.",
+            id_desc: "Mengambil waktu saat ini dan Unix timestamp untuk zona waktu IANA mana saja.",
+        }),
+        "generate_qr_code" => Some(LocalizedToolCopy {
+            en_title: "QR Code Generator",
+            id_title: "Pembuat QR Code Instan",
+            en_desc: "Generate a QR code image URL and Markdown embed for any text or link.",
+            id_desc: "Membuat URL gambar QR Code dan embed Markdown untuk teks atau tautan.",
+        }),
+        "lookup_ip_info" => Some(LocalizedToolCopy {
+            en_title: "Public IP & ASN Lookup",
+            id_title: "Cek Geolokasi & ISP Alamat IP",
+            en_desc: "Inspect country, city, ISP, ASN, and timezone for any public IPv4 or IPv6 address.",
+            id_desc: "Mengecek negara, kota, ISP, ASN, dan zona waktu dari sebuah alamat IP publik.",
+        }),
+        "expand_short_url" => Some(LocalizedToolCopy {
+            en_title: "Short URL Redirect Inspector",
+            id_title: "Pelacak Tujuan Link Singkat",
+            en_desc: "Safely trace redirect hops of shortened links (bit.ly, t.co, s.id) to reveal the final destination.",
+            id_desc: "Menelusuri rantai redirect tautan singkat untuk melihat URL tujuan akhirnya secara aman.",
+        }),
+        "check_package_vulnerabilities" => Some(LocalizedToolCopy {
+            en_title: "Package & CVE Vulnerability Scanner",
+            id_title: "Pemindai Kerentanan Paket & CVE",
+            en_desc: "Check known CVEs and security advisories for npm, PyPI, crates.io, Go packages, or CVE IDs via OSV.dev.",
+            id_desc: "Mengecek kerentanan CVE/GHSA pada paket npm, PyPI, crates.io, Go, atau ID CVE spesifik.",
+        }),
         "send_telegram_digest" => Some(LocalizedToolCopy {
             en_title: "Send Telegram Digest & Alerts",
             id_title: "Kirim Ringkasan & Notifikasi ke Telegram",
@@ -566,6 +614,18 @@ pub fn render_public_home_page(state: &AppState) -> String {
         {tools_html}
       </div>
     </section>
+
+    <footer style="margin-top:40px;padding-top:18px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;font-size:12.5px;color:var(--muted);">
+      <div>
+        Built by <strong style="color:var(--text);">Muhammad Affif | NOURIVEX</strong> &bull;
+        <a href="https://nour.web.id" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none;">nour.web.id</a>
+      </div>
+      <div style="display:flex;gap:14px;">
+        <a href="https://github.com/Nourivex/personal-mcp-hub" target="_blank" rel="noopener noreferrer" style="color:var(--muted);text-decoration:none;">GitHub</a>
+        <a href="/privacy" style="color:var(--muted);text-decoration:none;">Privacy</a>
+        <a href="/terms" style="color:var(--muted);text-decoration:none;">Terms</a>
+      </div>
+    </footer>
   </div>
 
   <script>

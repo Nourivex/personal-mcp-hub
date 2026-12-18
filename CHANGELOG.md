@@ -1,5 +1,16 @@
 # Changelog — Personal MCP Hub
 
+## [1.2.0] — 2026-12-18 (Direct Google OAuth, Bento UI, & 17 Public Tools)
+
+### Ditambahkan
+- **Direct Google OAuth (`/dashboard/auth/google` & `/dashboard/auth/google/callback`):** Layar Google kini menampilkan domain sendiri (`nour.web.id`) tanpa `*.supabase.co`, dengan fallback otomatis ke Supabase OAuth jika env `GOOGLE_OAUTH_*` kosong, serta halaman `/privacy` dan `/terms`.
+- **UI Modern & Bento Dashboard:** Sticky glass topbar, ambient gradient, endpoint switcher Public/OAuth, filter & search tools, 2-column Bento dashboard dengan 4 KPI cards dan telemetri live.
+- **GitHub Private Repo Support:** `fetch_github_repo_info` kini mendukung repo private dengan menyimpan GitHub Personal Token terenkripsi di vault `/dashboard`.
+- **12 Public Tools Baru Total di Rust:** `fetch_rss_feed`, `inspect_web_headers`, `fetch_github_repo_info`, `check_package_registry`, `fetch_wikipedia_summary`, `dns_lookup`, `convert_currency`, `get_weather_forecast`, `fetch_youtube_info`, `get_world_time`, `generate_qr_code`, `lookup_ip_info`, `expand_short_url`, dan `check_package_vulnerabilities` (total **17 tool publik + 9 tool privat = 26 tools**).
+- **18 Integration & Unit Tests** lulus seluruhnya (`cargo test`).
+
+---
+
 ## [1.1.0] — 2026-12-18 (Rust Migration & Feature Expansion)
 
 ### Ditambahkan

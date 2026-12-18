@@ -1,6 +1,6 @@
-# Referensi Lengkap MCP Tools (18 Tools)
+# Referensi Lengkap MCP Tools (26 Tools)
 
-Personal MCP Hub menyediakan **9 tool publik** (dapat diakses tanpa autentikasi melalui `/mcp`) dan **9 tool privat** (aktif saat menyertakan `Authorization: Bearer <token>` atau melalui `/mcp/oauth`).
+Personal MCP Hub menyediakan **17 tool publik** (dapat diakses tanpa autentikasi melalui `/mcp`) dan **9 tool privat** (aktif saat menyertakan `Authorization: Bearer <token>` atau melalui `/mcp/oauth`).
 
 ---
 
@@ -75,6 +75,68 @@ Mengecek DNS record (`A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`) suatu domain melal
 | :--- | :--- | :---: | :--- | :--- |
 | `domain` | `string` | **Ya** | - | Nama domain target |
 | `record_type` | `enum` (`A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`) | Tidak | `"A"` | Tipe DNS record |
+
+### 10. `convert_currency`
+Konversi mata uang *real-time* (USD, IDR, EUR, JPY, dll.) melalui API kurs publik dengan cache 15 menit.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `amount` | `number` | Tidak | `1.0` | Nominal yang dikonversi |
+| `from` | `string` (3 huruf ISO) | Tidak | `"USD"` | Kode mata uang asal |
+| `to` | `string` (3 huruf ISO) | Tidak | `"IDR"` | Kode mata uang tujuan |
+
+### 11. `get_weather_forecast`
+Mengambil kondisi cuaca terkini dan prakiraan 3 hari untuk kota mana saja via Open-Meteo (cache 15 menit).
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `city` | `string` | **Ya** | - | Nama kota |
+
+### 12. `fetch_youtube_info`
+Mengambil metadata video YouTube (`title`, `author_name`, `thumbnail_url`, `video_id`) dari URL atau Video ID.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `url` | `string` | **Ya** | - | URL YouTube atau Video ID |
+
+### 13. `get_world_time`
+Mengambil waktu saat ini, format tanggal, dan Unix timestamp pada zona waktu IANA tertentu.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `timezone` | `string` (IANA) | Tidak | `"Asia/Jakarta"` | Nama zona waktu IANA |
+
+### 14. `generate_qr_code`
+Membuat URL gambar QR Code dan embed Markdown untuk teks atau URL apa saja.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `data` | `string` | **Ya** | - | Teks atau URL untuk QR |
+| `size` | `integer` (`64..1000`) | Tidak | `256` | Ukuran piksel |
+
+### 15. `lookup_ip_info`
+Mengecek geolokasi, negara, kota, ISP, ASN, dan zona waktu dari alamat IP publik via `ipwho.is`.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `ip` | `string` | **Ya** | - | Alamat IPv4 atau IPv6 |
+
+### 16. `expand_short_url`
+Menelusuri rantai redirect URL singkat (`bit.ly`, `t.co`, `s.id`, dll.) hingga URL tujuan akhir secara aman.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `url` | `string` (URI) | **Ya** | - | URL singkat yang diperiksa |
+
+### 17. `check_package_vulnerabilities`
+Mengecek kerentanan keamanan (CVE/GHSA) pada paket `npm`, `PyPI`, `crates.io`, `Go`, `Packagist`, atau detail `cve_id` via OSV.dev.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `cve_id` | `string` | Opsional | - | ID CVE/GHSA spesifik |
+| `ecosystem` | `string` | Opsional | - | Ekosistem paket |
+| `package` | `string` | Opsional | - | Nama paket |
+| `version` | `string` | Opsional | - | Versi paket opsional |
 
 ---
 

@@ -21,6 +21,7 @@ base64 = "0.22"
 rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 url = "2"
 urlencoding = "2"
 regex = "1"

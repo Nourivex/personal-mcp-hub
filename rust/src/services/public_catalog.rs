@@ -210,6 +210,84 @@ pub const MCP_TOOL_CATALOG: &[PublicToolDoc] = &[
         ],
     },
     PublicToolDoc {
+        name: "convert_currency",
+        category: "Utility",
+        access: ToolAccess::Public,
+        description: "Konversi mata uang real-time (USD, IDR, EUR, JPY, dll.) via kurs publik.",
+        params: &[
+            ToolParamDoc { name: "amount", param_type: "number", required: false, default_value: Some("1.0"), description: "Jumlah nominal" },
+            ToolParamDoc { name: "from", param_type: "string (ISO 3-letter)", required: false, default_value: Some("\"USD\""), description: "Mata uang asal" },
+            ToolParamDoc { name: "to", param_type: "string (ISO 3-letter)", required: false, default_value: Some("\"IDR\""), description: "Mata uang tujuan" },
+        ],
+    },
+    PublicToolDoc {
+        name: "get_weather_forecast",
+        category: "Utility",
+        access: ToolAccess::Public,
+        description: "Cuaca terkini dan prakiraan 3 hari untuk kota mana saja via Open-Meteo.",
+        params: &[
+            ToolParamDoc { name: "city", param_type: "string", required: true, default_value: None, description: "Nama kota" },
+        ],
+    },
+    PublicToolDoc {
+        name: "fetch_youtube_info",
+        category: "Research",
+        access: ToolAccess::Public,
+        description: "Mengambil metadata video YouTube (judul, channel, thumbnail) dari URL atau ID.",
+        params: &[
+            ToolParamDoc { name: "url", param_type: "string", required: true, default_value: None, description: "URL YouTube atau Video ID" },
+        ],
+    },
+    PublicToolDoc {
+        name: "get_world_time",
+        category: "Utility",
+        access: ToolAccess::Public,
+        description: "Waktu saat ini pada zona waktu IANA tertentu beserta Unix timestamp.",
+        params: &[
+            ToolParamDoc { name: "timezone", param_type: "string (IANA)", required: false, default_value: Some("\"Asia/Jakarta\""), description: "Zona waktu IANA" },
+        ],
+    },
+    PublicToolDoc {
+        name: "generate_qr_code",
+        category: "Utility",
+        access: ToolAccess::Public,
+        description: "Membuat URL gambar QR Code dan embed Markdown untuk teks atau URL.",
+        params: &[
+            ToolParamDoc { name: "data", param_type: "string", required: true, default_value: None, description: "Isi teks/URL QR" },
+            ToolParamDoc { name: "size", param_type: "number (64..1000)", required: false, default_value: Some("256"), description: "Ukuran piksel" },
+        ],
+    },
+    PublicToolDoc {
+        name: "lookup_ip_info",
+        category: "Infrastructure",
+        access: ToolAccess::Public,
+        description: "Mengecek geolokasi, ISP, ASN, dan zona waktu dari alamat IP publik.",
+        params: &[
+            ToolParamDoc { name: "ip", param_type: "string", required: true, default_value: None, description: "Alamat IPv4/IPv6" },
+        ],
+    },
+    PublicToolDoc {
+        name: "expand_short_url",
+        category: "Infrastructure",
+        access: ToolAccess::Public,
+        description: "Menelusuri rantai redirect URL singkat (bit.ly, t.co, s.id) ke tujuan akhir.",
+        params: &[
+            ToolParamDoc { name: "url", param_type: "string (URL)", required: true, default_value: None, description: "URL singkat target" },
+        ],
+    },
+    PublicToolDoc {
+        name: "check_package_vulnerabilities",
+        category: "Security",
+        access: ToolAccess::Public,
+        description: "Mengecek kerentanan keamanan (CVE/GHSA) pada paket atau CVE ID via OSV.dev.",
+        params: &[
+            ToolParamDoc { name: "cve_id", param_type: "string", required: false, default_value: None, description: "ID CVE/GHSA opsional" },
+            ToolParamDoc { name: "ecosystem", param_type: "string", required: false, default_value: None, description: "npm, PyPI, crates.io, Go" },
+            ToolParamDoc { name: "package", param_type: "string", required: false, default_value: None, description: "Nama paket" },
+            ToolParamDoc { name: "version", param_type: "string", required: false, default_value: None, description: "Versi paket opsional" },
+        ],
+    },
+    PublicToolDoc {
         name: "send_telegram_digest",
         category: "Telegram (Private)",
         access: ToolAccess::Authenticated,
