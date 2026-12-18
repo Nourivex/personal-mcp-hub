@@ -99,6 +99,87 @@ pub fn list_tools_json(is_authenticated: bool) -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "fetch_github_repo_info",
+            "description": "Mengambil metadata, release terbaru, dan README repo GitHub (mendukung repo publik gratis; repo private aktif jika login dan menyimpan GitHub Token di /dashboard).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["repo"],
+                "properties": {
+                    "repo": {
+                        "type": "string",
+                        "description": "Format 'owner/repo' atau URL https://github.com/owner/repo"
+                    },
+                    "include_readme": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Sertakan isi README.md (maks 6000 karakter)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "check_package_registry",
+            "description": "Mengecek versi terbaru dan metadata paket pada registry npm, crates.io (Rust), atau PyPI (Python).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["ecosystem", "package"],
+                "properties": {
+                    "ecosystem": {
+                        "type": "string",
+                        "enum": ["npm", "crates", "pypi"],
+                        "description": "Registry target"
+                    },
+                    "package": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Nama paket"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "fetch_wikipedia_summary",
+            "description": "Mengambil ringkasan artikel Wikipedia dalam bahasa Indonesia ('id') atau Inggris ('en').",
+            "inputSchema": {
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Judul artikel Wikipedia"
+                    },
+                    "lang": {
+                        "type": "string",
+                        "enum": ["en", "id"],
+                        "default": "en",
+                        "description": "Bahasa Wikipedia"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "dns_lookup",
+            "description": "Mengecek DNS record (A, AAAA, CNAME, MX, TXT, NS) suatu domain lewat Cloudflare DNS-over-HTTPS.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["domain"],
+                "properties": {
+                    "domain": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Nama domain (misal nour.web.id)"
+                    },
+                    "record_type": {
+                        "type": "string",
+                        "enum": ["A", "AAAA", "CNAME", "MX", "TXT", "NS"],
+                        "default": "A",
+                        "description": "Tipe DNS record"
+                    }
+                }
+            }
+        }),
     ];
 
     if is_authenticated {
@@ -260,8 +341,12 @@ pub async fn call_tool(
         "query_curated_tech_feed" => Ok(news::query_curated_tech_feed(state, args).await),
         "fetch_clean_web" => Ok(news::fetch_clean_web(state, args).await),
         "fetch_rss_feed" => Ok(news::fetch_rss_feed(state, args).await),
+        "fetch_github_repo_info" => Ok(news::fetch_github_repo_info(state, user_id, args).await),
+        "check_package_registry" => Ok(news::check_package_registry(state, args).await),
+        "fetch_wikipedia_summary" => Ok(news::fetch_wikipedia_summary(state, args).await),
         "check_services_health" => Ok(infra::check_services_health(state, user_id, args).await),
         "inspect_web_headers" => Ok(infra::inspect_web_headers(state, args).await),
+        "dns_lookup" => Ok(infra::dns_lookup(state, args).await),
         "check_news_history" if is_authenticated => Ok(news::check_news_history(state, args).await),
         "trigger_n8n_webhook" if is_authenticated => {
             Ok(infra::trigger_n8n_webhook(state, user_id, args).await)

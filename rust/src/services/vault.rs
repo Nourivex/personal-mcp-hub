@@ -21,6 +21,8 @@ pub struct UserIntegrationConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub n8n_webhook_secret: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub monitored_urls: Option<Vec<String>>,
 }
 
@@ -32,6 +34,8 @@ pub struct MaskedUserIntegrationView {
     pub n8n_webhook_base_url: String,
     pub has_n8n_webhook_secret: bool,
     pub n8n_webhook_secret_masked: String,
+    pub has_github_token: bool,
+    pub github_token_masked: String,
     pub monitored_urls_csv: String,
 }
 
@@ -130,6 +134,9 @@ pub fn to_masked_vault_view(cfg: Option<&UserIntegrationConfig>) -> MaskedUserIn
     let has_n8n = cfg
         .and_then(|c| c.n8n_webhook_secret.as_deref())
         .is_some_and(|s| !s.is_empty());
+    let has_gh = cfg
+        .and_then(|c| c.github_token.as_deref())
+        .is_some_and(|s| !s.is_empty());
 
     MaskedUserIntegrationView {
         has_telegram_bot_token: has_tg,
@@ -144,6 +151,8 @@ pub fn to_masked_vault_view(cfg: Option<&UserIntegrationConfig>) -> MaskedUserIn
             .to_string(),
         has_n8n_webhook_secret: has_n8n,
         n8n_webhook_secret_masked: mask_secret(cfg.and_then(|c| c.n8n_webhook_secret.as_deref())),
+        has_github_token: has_gh,
+        github_token_masked: mask_secret(cfg.and_then(|c| c.github_token.as_deref())),
         monitored_urls_csv: cfg
             .and_then(|c| c.monitored_urls.as_ref())
             .map(|urls| urls.join(", "))

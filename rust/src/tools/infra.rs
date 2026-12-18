@@ -324,3 +324,86 @@ pub async fn inspect_web_headers(state: &AppState, args: &Value) -> ToolCallResu
         "headers": headers_map,
     }))
 }
+
+pub async fn dns_lookup(state: &AppState, args: &Value) -> ToolCallResult {
+    let domain = args
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .trim();
+
+    if domain.is_empty() || !domain.contains('.') {
+        return ToolCallResult::error("Validasi gagal: domain tidak valid (contoh: nour.web.id).");
+    }
+
+    let record_type = args
+        .get("record_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("A")
+        .trim()
+        .to_uppercase();
+    if !matches!(
+        record_type.as_str(),
+        "A" | "AAAA" | "CNAME" | "MX" | "TXT" | "NS"
+    ) {
+        return ToolCallResult::error(
+            "Validasi gagal: record_type harus A, AAAA, CNAME, MX, TXT, atau NS.",
+        );
+    }
+
+    let url = format!(
+        "https://cloudflare-dns.com/dns-query?name={}&type={}",
+        urlencoding::encode(domain),
+        urlencoding::encode(&record_type)
+    );
+    let res = match state
+        .http
+        .get(&url)
+        .header("Accept", "application/dns-json")
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return ToolCallResult::error(format!("Gagal query DNS: {e}")),
+    };
+
+    if !res.status().is_success() {
+        return ToolCallResult::error(format!("Cloudflare DoH HTTP {}", res.status().as_u16()));
+    }
+
+    let data: Value = match res.json().await {
+        Ok(v) => v,
+        Err(e) => return ToolCallResult::error(format!("Gagal parse DNS JSON: {e}")),
+    };
+
+    let answers: Vec<Value> = data
+        .get("Answer")
+        .and_then(|a| a.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| {
+            serde_json::json!({
+                "name": a.get("name"),
+                "type": a.get("type"),
+                "ttl": a.get("TTL"),
+                "data": a.get("data"),
+            })
+        })
+        .collect();
+
+    ToolCallResult::json_pretty(&serde_json::json!({
+        "domain": domain,
+        "record_type": record_type,
+        "status": data.get("Status"),
+        "count": answers.len(),
+        "answers": answers,
+    }))
+}

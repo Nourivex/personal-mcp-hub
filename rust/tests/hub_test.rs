@@ -412,7 +412,7 @@ async fn test_zero_friction_public_mcp_and_auth_rejection() {
     assert_eq!(list_resp.status(), StatusCode::OK);
     let body = read_body_json(list_resp).await;
     let tools = body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 9);
 }
 
 #[tokio::test]
@@ -457,7 +457,7 @@ async fn test_authenticated_mcp_lists_all_10_tools() {
         .unwrap();
     let body = read_body_json(list_resp).await;
     let tools = body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 18);
 }
 
 #[tokio::test]
@@ -516,11 +516,14 @@ async fn test_vault_aes_256_gcm_and_masking() {
         telegram_chat_id: Some("112233".to_string()),
         n8n_webhook_base_url: Some("https://n8n.test".to_string()),
         n8n_webhook_secret: None,
+        github_token: Some("ghp_1234567890abcd".to_string()),
         monitored_urls: Some(vec!["https://a.com".to_string(), "https://b.com".to_string()]),
     }));
     assert!(view.has_telegram_bot_token);
     assert_eq!(view.telegram_bot_token_masked, "••••••••9876");
     assert!(!view.has_n8n_webhook_secret);
+    assert!(view.has_github_token);
+    assert_eq!(view.github_token_masked, "••••••••abcd");
     assert_eq!(view.monitored_urls_csv, "https://a.com, https://b.com");
 }
 
@@ -1043,4 +1046,18 @@ async fn test_direct_google_oauth_redirect_and_state_validation() {
         .await
         .unwrap();
     assert_eq!(cb.status(), StatusCode::BAD_REQUEST);
+}
+
+#[test]
+fn test_parse_github_repo_slug() {
+    use personal_mcp_hub::tools::news::parse_github_repo_slug;
+    assert_eq!(
+        parse_github_repo_slug("Nourivex/personal-mcp-hub"),
+        Some(("Nourivex".to_string(), "personal-mcp-hub".to_string()))
+    );
+    assert_eq!(
+        parse_github_repo_slug("https://github.com/Nourivex/personal-mcp-hub.git"),
+        Some(("Nourivex".to_string(), "personal-mcp-hub".to_string()))
+    );
+    assert_eq!(parse_github_repo_slug("invalid"), None);
 }

@@ -41,6 +41,30 @@ fn tool_copy(name: &str) -> Option<LocalizedToolCopy> {
             en_desc: "Inspect HTTP status, redirect target, latency, and security headers for any URL.",
             id_desc: "Memeriksa status HTTP, tujuan redirect, latensi, dan header keamanan suatu URL.",
         }),
+        "fetch_github_repo_info" => Some(LocalizedToolCopy {
+            en_title: "GitHub Repository & Private Repo Inspector",
+            id_title: "Inspektor Repo GitHub (Publik & Privat)",
+            en_desc: "Fetch GitHub repo stats, latest release, and README. Supports private repos when signed in with a GitHub Token in Dashboard.",
+            id_desc: "Mengambil info repo GitHub, release terbaru, dan README. Mendukung repo private jika login & mengisi GitHub Token di Dashboard.",
+        }),
+        "check_package_registry" => Some(LocalizedToolCopy {
+            en_title: "Package Registry Version Checker",
+            id_title: "Cek Versi Terbaru Paket (npm / crates / PyPI)",
+            en_desc: "Check the latest version and metadata of any package on npm, crates.io, or PyPI.",
+            id_desc: "Mengecek versi terbaru dan metadata paket di npm, crates.io, atau PyPI.",
+        }),
+        "fetch_wikipedia_summary" => Some(LocalizedToolCopy {
+            en_title: "Wikipedia Article Summary",
+            id_title: "Ringkasan Artikel Wikipedia",
+            en_desc: "Fetch concise Wikipedia article summaries in English or Indonesian.",
+            id_desc: "Mengambil ringkasan artikel Wikipedia dalam bahasa Indonesia atau Inggris.",
+        }),
+        "dns_lookup" => Some(LocalizedToolCopy {
+            en_title: "DNS Record Lookup (Cloudflare DoH)",
+            id_title: "Cek DNS Record Domain (Cloudflare DoH)",
+            en_desc: "Query A, AAAA, CNAME, MX, TXT, or NS DNS records for any domain.",
+            id_desc: "Mengecek DNS record A, AAAA, CNAME, MX, TXT, atau NS suatu domain.",
+        }),
         "send_telegram_digest" => Some(LocalizedToolCopy {
             en_title: "Send Telegram Digest & Alerts",
             id_title: "Kirim Ringkasan & Notifikasi ke Telegram",

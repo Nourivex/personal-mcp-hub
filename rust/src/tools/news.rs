@@ -7,8 +7,9 @@ use dom_smoothie::Readability;
 use htmd::HtmlToMarkdown;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::services::vault::get_user_vault_config;
 use crate::state::AppState;
 use crate::tools::ToolCallResult;
 
@@ -525,4 +526,338 @@ pub async fn fetch_rss_feed(state: &AppState, args: &Value) -> ToolCallResult {
     }
 
     ToolCallResult::text(payload)
+}
+
+pub fn parse_github_repo_slug(input: &str) -> Option<(String, String)> {
+    let trimmed = input.trim().trim_end_matches(".git").trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(u) = url::Url::parse(trimmed) {
+        if u.host_str().is_some_and(|h| h.contains("github.com")) {
+            let mut segs = u.path_segments()?;
+            let owner = segs.next()?.trim();
+            let repo = segs.next()?.trim();
+            if !owner.is_empty() && !repo.is_empty() {
+                return Some((owner.to_string(), repo.to_string()));
+            }
+        }
+        return None;
+    }
+    let (owner, repo) = trimmed.split_once('/')?;
+    let owner = owner.trim();
+    let repo = repo.trim();
+    if owner.is_empty() || repo.is_empty() || repo.contains('/') {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
+}
+
+pub async fn fetch_github_repo_info(
+    state: &AppState,
+    user_id: Option<&str>,
+    args: &Value,
+) -> ToolCallResult {
+    let raw_repo = args.get("repo").and_then(|v| v.as_str()).unwrap_or("");
+    let Some((owner, repo)) = parse_github_repo_slug(raw_repo) else {
+        return ToolCallResult::error(
+            "Validasi gagal: repo harus berformat 'owner/repo' atau URL GitHub yang valid.",
+        );
+    };
+    let include_readme = args
+        .get("include_readme")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let github_token = if user_id.is_some() {
+        get_user_vault_config(state.db.as_ref(), user_id, &state.env)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|c| c.github_token)
+            .filter(|t| !t.is_empty())
+    } else {
+        None
+    };
+
+    let cache_key = format!("gh:{owner}/{repo}:{include_readme}");
+    if github_token.is_none() {
+        if let Some(cached) = state.cache.get(&cache_key) {
+            return ToolCallResult::text(cached);
+        }
+    }
+
+    let repo_url = format!("https://api.github.com/repos/{owner}/{repo}");
+    let mut req = state
+        .http
+        .get(&repo_url)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "personal-mcp-hub/1.0")
+        .timeout(Duration::from_secs(12));
+    if let Some(ref tok) = github_token {
+        req = req.header("Authorization", format!("Bearer {tok}"));
+    }
+
+    let res = match req.send().await {
+        Ok(r) => r,
+        Err(e) => return ToolCallResult::error(format!("Gagal menghubungi GitHub API: {e}")),
+    };
+
+    if res.status().as_u16() == 404 {
+        return ToolCallResult::error(if github_token.is_none() {
+            format!(
+                "Repository '{owner}/{repo}' tidak ditemukan atau bersifat private. Jika repo private, login via /mcp/oauth dan simpan GitHub Personal Token di {}/dashboard.",
+                state.env.public_base_url
+            )
+        } else {
+            format!("Repository '{owner}/{repo}' tidak ditemukan atau token GitHub Anda tidak memiliki akses.")
+        });
+    }
+    if !res.status().is_success() {
+        return ToolCallResult::error(format!("GitHub API HTTP {}", res.status().as_u16()));
+    }
+
+    let meta: Value = match res.json().await {
+        Ok(v) => v,
+        Err(e) => return ToolCallResult::error(format!("Gagal parse GitHub metadata: {e}")),
+    };
+
+    // Latest release (best-effort)
+    let rel_url = format!("https://api.github.com/repos/{owner}/{repo}/releases/latest");
+    let mut rel_req = state
+        .http
+        .get(&rel_url)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "personal-mcp-hub/1.0")
+        .timeout(Duration::from_secs(8));
+    if let Some(ref tok) = github_token {
+        rel_req = rel_req.header("Authorization", format!("Bearer {tok}"));
+    }
+    let latest_release = match rel_req.send().await {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().map(|v| {
+            serde_json::json!({
+                "tag_name": v.get("tag_name"),
+                "name": v.get("name"),
+                "published_at": v.get("published_at"),
+                "html_url": v.get("html_url"),
+            })
+        }),
+        _ => None,
+    };
+
+    // README (best-effort)
+    let readme_snippet = if include_readme {
+        let rm_url = format!("https://api.github.com/repos/{owner}/{repo}/readme");
+        let mut rm_req = state
+            .http
+            .get(&rm_url)
+            .header("Accept", "application/vnd.github.raw+json")
+            .header("User-Agent", "personal-mcp-hub/1.0")
+            .timeout(Duration::from_secs(10));
+        if let Some(ref tok) = github_token {
+            rm_req = rm_req.header("Authorization", format!("Bearer {tok}"));
+        }
+        match rm_req.send().await {
+            Ok(r) if r.status().is_success() => r.text().await.ok().map(|txt| {
+                if txt.chars().count() > 6000 {
+                    let head: String = txt.chars().take(6000).collect();
+                    format!("{head}\n\n...[truncated]")
+                } else {
+                    txt
+                }
+            }),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let is_private = meta.get("private").and_then(|v| v.as_bool()).unwrap_or(false);
+    let output = serde_json::to_string_pretty(&serde_json::json!({
+        "full_name": meta.get("full_name"),
+        "private": is_private,
+        "authenticated_request": github_token.is_some(),
+        "description": meta.get("description"),
+        "html_url": meta.get("html_url"),
+        "language": meta.get("language"),
+        "stars": meta.get("stargazers_count"),
+        "forks": meta.get("forks_count"),
+        "open_issues": meta.get("open_issues_count"),
+        "default_branch": meta.get("default_branch"),
+        "license": meta.get("license").and_then(|l| l.get("spdx_id")),
+        "topics": meta.get("topics"),
+        "updated_at": meta.get("pushed_at"),
+        "latest_release": latest_release,
+        "readme": readme_snippet,
+    }))
+    .unwrap_or_else(|_| "{}".to_string());
+
+    // Never cache private repo responses in shared in-memory cache
+    if github_token.is_none() && !is_private {
+        state
+            .cache
+            .set(cache_key, output.clone(), Duration::from_secs(600));
+    }
+
+    ToolCallResult::text(output)
+}
+
+pub async fn check_package_registry(state: &AppState, args: &Value) -> ToolCallResult {
+    let ecosystem = args
+        .get("ecosystem")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let package = args
+        .get("package")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+
+    if package.is_empty() {
+        return ToolCallResult::error("Validasi gagal: package wajib diisi.");
+    }
+    if !matches!(ecosystem.as_str(), "npm" | "crates" | "pypi") {
+        return ToolCallResult::error(
+            "Validasi gagal: ecosystem harus salah satu dari 'npm', 'crates', atau 'pypi'.",
+        );
+    }
+
+    let cache_key = format!("pkg:{ecosystem}:{package}");
+    if let Some(cached) = state.cache.get(&cache_key) {
+        return ToolCallResult::text(cached);
+    }
+
+    let result_json = match ecosystem.as_str() {
+        "npm" => {
+            let url = format!("https://registry.npmjs.org/{}/latest", urlencoding::encode(package));
+            let res = state.http.get(&url).timeout(Duration::from_secs(10)).send().await;
+            match res {
+                Ok(r) if r.status().is_success() => {
+                    let v: Value = r.json().await.unwrap_or(Value::Null);
+                    serde_json::json!({
+                        "ecosystem": "npm",
+                        "package": v.get("name").cloned().unwrap_or_else(|| json!(package)),
+                        "latest_version": v.get("version"),
+                        "description": v.get("description"),
+                        "license": v.get("license"),
+                        "homepage": v.get("homepage"),
+                    })
+                }
+                Ok(r) => return ToolCallResult::error(format!("npm registry HTTP {}", r.status().as_u16())),
+                Err(e) => return ToolCallResult::error(format!("Gagal query npm: {e}")),
+            }
+        }
+        "crates" => {
+            let url = format!("https://crates.io/api/v1/crates/{}", urlencoding::encode(package));
+            let res = state
+                .http
+                .get(&url)
+                .header("User-Agent", "personal-mcp-hub/1.0")
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await;
+            match res {
+                Ok(r) if r.status().is_success() => {
+                    let v: Value = r.json().await.unwrap_or(Value::Null);
+                    let c = v.get("crate").cloned().unwrap_or(Value::Null);
+                    serde_json::json!({
+                        "ecosystem": "crates",
+                        "package": c.get("name").cloned().unwrap_or_else(|| json!(package)),
+                        "latest_version": c.get("max_stable_version").or_else(|| c.get("max_version")),
+                        "description": c.get("description"),
+                        "downloads": c.get("downloads"),
+                        "homepage": c.get("homepage").or_else(|| c.get("repository")),
+                        "updated_at": c.get("updated_at"),
+                    })
+                }
+                Ok(r) => return ToolCallResult::error(format!("crates.io HTTP {}", r.status().as_u16())),
+                Err(e) => return ToolCallResult::error(format!("Gagal query crates.io: {e}")),
+            }
+        }
+        _ => {
+            let url = format!("https://pypi.org/pypi/{}/json", urlencoding::encode(package));
+            let res = state.http.get(&url).timeout(Duration::from_secs(10)).send().await;
+            match res {
+                Ok(r) if r.status().is_success() => {
+                    let v: Value = r.json().await.unwrap_or(Value::Null);
+                    let info = v.get("info").cloned().unwrap_or(Value::Null);
+                    serde_json::json!({
+                        "ecosystem": "pypi",
+                        "package": info.get("name").cloned().unwrap_or_else(|| json!(package)),
+                        "latest_version": info.get("version"),
+                        "description": info.get("summary"),
+                        "license": info.get("license"),
+                        "homepage": info.get("home_page").or_else(|| info.get("project_url")),
+                        "requires_python": info.get("requires_python"),
+                    })
+                }
+                Ok(r) => return ToolCallResult::error(format!("PyPI HTTP {}", r.status().as_u16())),
+                Err(e) => return ToolCallResult::error(format!("Gagal query PyPI: {e}")),
+            }
+        }
+    };
+
+    let output = serde_json::to_string_pretty(&result_json).unwrap_or_else(|_| "{}".to_string());
+    state
+        .cache
+        .set(cache_key, output.clone(), Duration::from_secs(600));
+    ToolCallResult::text(output)
+}
+
+pub async fn fetch_wikipedia_summary(state: &AppState, args: &Value) -> ToolCallResult {
+    let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if title.is_empty() {
+        return ToolCallResult::error("Validasi gagal: title wajib diisi.");
+    }
+    let lang = match args.get("lang").and_then(|v| v.as_str()).unwrap_or("en") {
+        "id" => "id",
+        _ => "en",
+    };
+
+    let cache_key = format!("wiki:{lang}:{}", title.to_lowercase());
+    if let Some(cached) = state.cache.get(&cache_key) {
+        return ToolCallResult::text(cached);
+    }
+
+    let slug = title.replace(' ', "_");
+    let url = format!(
+        "https://{lang}.wikipedia.org/api/rest_v1/page/summary/{}",
+        urlencoding::encode(&slug)
+    );
+    let res = match state
+        .http
+        .get(&url)
+        .header("User-Agent", "personal-mcp-hub/1.0")
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return ToolCallResult::error(format!("Gagal menghubungi Wikipedia: {e}")),
+    };
+
+    if !res.status().is_success() {
+        return ToolCallResult::error(format!("Wikipedia HTTP {}", res.status().as_u16()));
+    }
+
+    let v: Value = match res.json().await {
+        Ok(j) => j,
+        Err(e) => return ToolCallResult::error(format!("Gagal parse Wikipedia JSON: {e}")),
+    };
+
+    let output = serde_json::to_string_pretty(&serde_json::json!({
+        "lang": lang,
+        "title": v.get("title"),
+        "description": v.get("description"),
+        "extract": v.get("extract"),
+        "url": v.get("content_urls").and_then(|c| c.get("desktop")).and_then(|d| d.get("page")),
+    }))
+    .unwrap_or_else(|_| "{}".to_string());
+
+    state
+        .cache
+        .set(cache_key, output.clone(), Duration::from_secs(600));
+    ToolCallResult::text(output)
 }

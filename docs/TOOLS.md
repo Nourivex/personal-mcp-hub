@@ -1,6 +1,6 @@
-# Referensi Lengkap MCP Tools (14 Tools)
+# Referensi Lengkap MCP Tools (18 Tools)
 
-Personal MCP Hub menyediakan **5 tool publik** (dapat diakses tanpa autentikasi melalui `/mcp`) dan **9 tool privat** (aktif saat menyertakan `Authorization: Bearer <token>` atau melalui `/mcp/oauth`).
+Personal MCP Hub menyediakan **9 tool publik** (dapat diakses tanpa autentikasi melalui `/mcp`) dan **9 tool privat** (aktif saat menyertakan `Authorization: Bearer <token>` atau melalui `/mcp/oauth`).
 
 ---
 
@@ -43,6 +43,38 @@ Memeriksa status HTTP, `final_url` setelah redirect, latensi (`ms`), seluruh res
 | Parameter | Tipe | Wajib | Default | Deskripsi |
 | :--- | :--- | :---: | :--- | :--- |
 | `url` | `string` (URI) | **Ya** | - | URL target yang diperiksa |
+
+### 6. `fetch_github_repo_info`
+Mengambil metadata repo GitHub, release terbaru, dan ringkasan `README.md`. Untuk repo publik dapat diakses gratis (di-cache 10 menit); untuk **repo private**, user cukup login via `/mcp/oauth` (atau Bearer PAT) dan menyimpan **GitHub Personal Token** di `/dashboard` (respon repo private tidak pernah di-cache bersama).
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `repo` | `string` (`owner/repo` atau URL) | **Ya** | - | Slug atau URL repositori GitHub |
+| `include_readme` | `boolean` | Tidak | `true` | Sertakan isi `README.md` (maks. 6000 karakter) |
+
+### 7. `check_package_registry`
+Mengecek versi terbaru dan metadata paket di registry **npm**, **crates.io** (Rust), atau **PyPI** (Python) dengan cache 10 menit.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `ecosystem` | `enum` (`npm`, `crates`, `pypi`) | **Ya** | - | Registry target |
+| `package` | `string` | **Ya** | - | Nama paket |
+
+### 8. `fetch_wikipedia_summary`
+Mengambil ringkasan artikel Wikipedia dalam bahasa Inggris (`en`) atau Indonesia (`id`) dengan cache 10 menit.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `title` | `string` | **Ya** | - | Judul artikel Wikipedia |
+| `lang` | `enum` (`en`, `id`) | Tidak | `"en"` | Bahasa Wikipedia |
+
+### 9. `dns_lookup`
+Mengecek DNS record (`A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`) suatu domain melalui Cloudflare DNS-over-HTTPS.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `domain` | `string` | **Ya** | - | Nama domain target |
+| `record_type` | `enum` (`A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`) | Tidak | `"A"` | Tipe DNS record |
 
 ---
 

@@ -510,6 +510,20 @@ fn render_dashboard_html(
         "Optional secret header"
     };
 
+    let gh_status = if vault_view.has_github_token {
+        format!(
+            r#"<span class="mono" style="color:var(--ok-text);">Saved ({})</span>"#,
+            escape_html_attr(&vault_view.github_token_masked)
+        )
+    } else {
+        r#"<span style="color:var(--dim);">Optional</span>"#.to_string()
+    };
+    let gh_placeholder = if vault_view.has_github_token {
+        "•••••••• (leave blank to keep)"
+    } else {
+        "ghp_... / github_pat_..."
+    };
+
     let client_script = i18n_client_script();
 
     format!(
@@ -675,6 +689,13 @@ fn render_dashboard_html(
                 {n8n_status}
               </div>
               <input id="n8n-sec" name="n8n_webhook_secret" class="input-mono" type="password" placeholder="{n8n_placeholder}" />
+            </div>
+            <div style="grid-column:1 / -1;">
+              <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
+                <label for="gh-tok">GitHub Personal Token (Private Repos)</label>
+                {gh_status}
+              </div>
+              <input id="gh-tok" name="github_token" class="input-mono" type="password" placeholder="{gh_placeholder}" />
             </div>
             <div style="grid-column:1 / -1;">
               <label for="mon-urls" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);" data-i18n-en="Monitored URLs (comma-separated)" data-i18n-id="Daftar URL Pemantauan (pisahkan dengan koma)">Monitored URLs (comma-separated)</label>
@@ -1322,6 +1343,10 @@ async fn dashboard_config_save(
         .get("n8n_webhook_secret")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let new_gh_token = input
+        .get("github_token")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let monitored_urls: Vec<String> = input
         .get("monitored_urls")
@@ -1350,6 +1375,7 @@ async fn dashboard_config_save(
                 .unwrap_or_default(),
         ),
         n8n_webhook_secret: new_n8n_secret.or(existing.n8n_webhook_secret),
+        github_token: new_gh_token.or(existing.github_token),
         monitored_urls: Some(monitored_urls),
     };
 
