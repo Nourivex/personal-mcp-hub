@@ -155,19 +155,23 @@ pub async fn handle_mcp_post(
     };
 
     let (session_id, session) = if let Some(sid) = incoming_sid {
-        let guard = state.mcp_sessions.read().await;
-        if let Some(s) = guard.get(&sid) {
-            (sid, s.clone())
+        let existing = {
+            let guard = state.mcp_sessions.read().await;
+            guard.get(&sid).cloned()
+        };
+        if let Some(s) = existing {
+            (sid, s)
         } else {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(jsonrpc_error(
-                    Value::Null,
-                    -32000,
-                    "Session not found or expired",
-                )),
-            )
-                .into_response();
+            // Stateless auto-resume: jika container Render baru restart/bangun dari sleep,
+            // pulihkan sesi secara transparan dari AuthExtension request saat ini.
+            let resumed = McpSession {
+                is_authenticated: auth.is_authenticated,
+                user_id: auth.user_id,
+                client_label: auth.client_label,
+            };
+            let mut guard = state.mcp_sessions.write().await;
+            guard.insert(sid.clone(), resumed.clone());
+            (sid, resumed)
         }
     } else if is_init {
         let sid = Uuid::new_v4().to_string();

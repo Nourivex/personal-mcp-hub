@@ -1085,3 +1085,24 @@ fn test_utility_tools_world_time_qr_and_youtube_id() {
     assert!(qr_res.is_error.is_none());
     assert!(qr_res.content[0].text.contains("300x300"));
 }
+
+#[tokio::test]
+async fn test_stateless_mcp_session_auto_resumes_after_restart() {
+    let (app, _, _) = setup_app(60);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("mcp-session-id", "restarted-session-id-123")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = read_body_json(resp).await;
+    let tools = body["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 17);
+}
