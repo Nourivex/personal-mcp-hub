@@ -25,7 +25,33 @@ use crate::services::telegram_bot::{TelegramUpdatePayload, handle_telegram_webho
 use crate::state::AppState;
 
 async fn home_handler(State(state): State<Arc<AppState>>) -> Response {
-    Html(render_public_home_page(&state)).into_response()
+    let mem_total = state.usage.summary().total_requests;
+    let (persistent_total, unique_users) = if let Some(cached) = state.cache.get("stats:persistent") {
+        let parts: Vec<&str> = cached.split(':').collect();
+        if parts.len() == 2 {
+            (
+                parts[0].parse::<u64>().unwrap_or(mem_total),
+                parts[1].parse::<u64>().unwrap_or(0),
+            )
+        } else {
+            (mem_total, 0)
+        }
+    } else {
+        match state.db.get_persistent_usage_stats().await {
+            Ok((total, uniq)) => {
+                let effective_total = total.max(mem_total);
+                state.cache.set(
+                    "stats:persistent",
+                    format!("{effective_total}:{uniq}"),
+                    std::time::Duration::from_secs(30),
+                );
+                (effective_total, uniq)
+            }
+            Err(_) => (mem_total, 0),
+        }
+    };
+
+    Html(render_public_home_page(&state, persistent_total, unique_users)).into_response()
 }
 
 async fn privacy_handler(State(state): State<Arc<AppState>>) -> Response {
@@ -98,15 +124,20 @@ async fn mcp_guard_middleware(
     );
 
     if !rl.allowed {
+        let method_str = format!("{req_method} {req_path}");
         state.usage.record(UsageLogEntry {
             timestamp: Utc::now().to_rfc3339(),
-            method: format!("{req_method} {req_path}"),
+            method: method_str.clone(),
             client: client_label,
             auth_mode: "public".to_string(),
-            ip_hash,
+            ip_hash: ip_hash.clone(),
             status_code: 429,
             detail: None,
             duration_ms: None,
+        });
+        let db = state.db.clone();
+        tokio::spawn(async move {
+            let _ = db.insert_usage_log(&method_str, "public", &ip_hash, 429).await;
         });
         let mut resp = (
             StatusCode::TOO_MANY_REQUESTS,
@@ -197,19 +228,30 @@ async fn mcp_guard_middleware(
     let mut resp = next.run(req).await;
     attach_rl_headers(resp.headers_mut(), &rl);
 
+    let method_str = format!("{req_method} {req_path}");
+    let auth_mode_str = if is_authenticated {
+        "bearer".to_string()
+    } else {
+        "public".to_string()
+    };
+    let status_u16 = resp.status().as_u16();
+
     state.usage.record(UsageLogEntry {
         timestamp: Utc::now().to_rfc3339(),
-        method: format!("{req_method} {req_path}"),
+        method: method_str.clone(),
         client: client_label,
-        auth_mode: if is_authenticated {
-            "bearer".to_string()
-        } else {
-            "public".to_string()
-        },
-        ip_hash,
-        status_code: resp.status().as_u16(),
+        auth_mode: auth_mode_str.clone(),
+        ip_hash: ip_hash.clone(),
+        status_code: status_u16,
         detail: None,
         duration_ms: Some(start.elapsed().as_millis()),
+    });
+
+    let db = state.db.clone();
+    tokio::spawn(async move {
+        let _ = db
+            .insert_usage_log(&method_str, &auth_mode_str, &ip_hash, status_u16)
+            .await;
     });
 
     resp

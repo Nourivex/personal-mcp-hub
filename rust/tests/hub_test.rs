@@ -34,6 +34,7 @@ struct MockDb {
     blueprints: Mutex<Vec<ProjectBlueprintRow>>,
     tokens: Mutex<Vec<PersonalTokenRow>>,
     configs: Mutex<HashMap<String, String>>,
+    usage_logs: Mutex<Vec<String>>,
     next_id: Mutex<i64>,
 }
 
@@ -260,6 +261,23 @@ impl DatabaseBackend for MockDb {
 
     async fn delete_user_config(&self, user_id: &str) -> Result<bool, String> {
         Ok(self.configs.lock().unwrap().remove(user_id).is_some())
+    }
+
+    async fn insert_usage_log(
+        &self,
+        _method: &str,
+        _auth_mode: &str,
+        ip_hash: &str,
+        _status_code: u16,
+    ) -> Result<(), String> {
+        self.usage_logs.lock().unwrap().push(ip_hash.to_string());
+        Ok(())
+    }
+
+    async fn get_persistent_usage_stats(&self) -> Result<(u64, u64), String> {
+        let logs = self.usage_logs.lock().unwrap();
+        let unique: HashSet<&str> = logs.iter().map(String::as_str).collect();
+        Ok((logs.len() as u64, unique.len() as u64))
     }
 }
 
@@ -1105,4 +1123,27 @@ async fn test_stateless_mcp_session_auto_resumes_after_restart() {
     let body = read_body_json(resp).await;
     let tools = body["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 17);
+}
+
+#[tokio::test]
+async fn test_persistent_usage_stats_on_public_homepage() {
+    let (app, _, db) = setup_app(60);
+    db.insert_usage_log("POST /mcp", "public", "user_hash_a", 200)
+        .await
+        .unwrap();
+    db.insert_usage_log("POST /mcp", "public", "user_hash_a", 200)
+        .await
+        .unwrap();
+    db.insert_usage_log("POST /mcp", "bearer", "user_hash_b", 200)
+        .await
+        .unwrap();
+
+    let resp = app
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = read_body_str(resp).await;
+    assert!(html.contains("3 Total Requests"));
+    assert!(html.contains("2 Unique Users"));
 }

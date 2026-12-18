@@ -362,6 +362,7 @@ fn render_dashboard_html(
     state: &AppState,
     tokens: &[PersonalTokenRow],
     vault_view: &MaskedUserIntegrationView,
+    persistent_total: u64,
     new_token: Option<&str>,
     notice: Option<&str>,
     error: Option<&str>,
@@ -748,7 +749,7 @@ fn render_dashboard_html(
         tg_chat_attr = escape_html_attr(&vault_view.telegram_chat_id),
         n8n_url_attr = escape_html_attr(&vault_view.n8n_webhook_base_url),
         mon_urls_attr = escape_html_attr(&vault_view.monitored_urls_csv),
-        total_req = usage.total_requests,
+        total_req = persistent_total.max(usage.total_requests),
         public_req = usage.public_requests,
         bearer_req = usage.bearer_requests,
         rl_req = usage.rate_limited,
@@ -791,10 +792,12 @@ async fn dashboard_get(
     let mut vault_view = to_masked_vault_view(None);
     let mut db_error: Option<String> = None;
 
-    match tokio::join!(
+    let (tok_res, cfg_res, stats_res) = tokio::join!(
         state.db.list_personal_tokens(&session.email),
         get_user_vault_config(state.db.as_ref(), Some(&session.email), &state.env),
-    ) {
+        state.db.get_persistent_usage_stats(),
+    );
+    match (tok_res, cfg_res) {
         (Ok(toks), Ok(cfg)) => {
             tokens = toks;
             vault_view = to_masked_vault_view(cfg.as_ref());
@@ -803,12 +806,14 @@ async fn dashboard_get(
             db_error = Some(e);
         }
     }
+    let persistent_total = stats_res.map(|(t, _)| t).unwrap_or(0);
 
     let html = render_dashboard_html(
         &session.email,
         &state,
         &tokens,
         &vault_view,
+        persistent_total,
         new_token.as_deref(),
         notice.as_deref(),
         db_error.as_deref(),

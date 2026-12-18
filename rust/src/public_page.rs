@@ -167,12 +167,16 @@ const SVG_CHEVRON: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fil
 const SVG_ARROW: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>"#;
 const SVG_SEARCH: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>"#;
 
-pub fn render_public_home_page(state: &AppState) -> String {
+pub fn render_public_home_page(
+    state: &AppState,
+    persistent_total: u64,
+    unique_users: u64,
+) -> String {
     let base_url = &state.env.public_base_url;
     let mcp_url = format!("{base_url}/mcp");
     let mcp_oauth_url = format!("{base_url}/mcp/oauth");
     let sse_url = format!("{base_url}/sse");
-    let usage = state.usage.summary();
+    let total_requests = persistent_total.max(state.usage.summary().total_requests);
 
     let gemini_cli_config = serde_json::to_string_pretty(&serde_json::json!({
         "mcpServers": {
@@ -527,6 +531,8 @@ pub fn render_public_home_page(state: &AppState) -> String {
       </div>
 
       <div class="meta-row">
+        <span class="pill" data-i18n-en="{total_requests} Total Requests" data-i18n-id="{total_requests} Total Request">{total_requests} Total Requests</span>
+        <span class="pill" data-i18n-en="{unique_users} Unique Users" data-i18n-id="{unique_users} Pengguna Unik">{unique_users} Unique Users</span>
         <span class="pill" data-i18n-en="{tool_count} Built-in Tools" data-i18n-id="{tool_count} Tool Siap Pakai">{tool_count} Built-in Tools</span>
         <span class="pill" data-i18n-en="Rate limit: {rl_max} req / {window_secs}s" data-i18n-id="Batas: {rl_max} req / {window_secs} detik">Rate limit: {rl_max} req / {window_secs}s</span>
         <span class="pill" data-i18n-en="AES-256-GCM Per-User Vault" data-i18n-id="Vault Terenkripsi AES-256-GCM">AES-256-GCM Per-User Vault</span>
@@ -710,7 +716,8 @@ pub fn render_public_home_page(state: &AppState) -> String {
   </script>
 </body>
 </html>"##,
-        total_requests = usage.total_requests,
+        total_requests = total_requests,
+        unique_users = unique_users,
         mcp_url_attr = escape_html_attr(&mcp_url),
         sse_url_attr = escape_html_attr(&sse_url),
         mcp_url_js = escape_html_attr(&mcp_url),

@@ -133,6 +133,15 @@ pub trait DatabaseBackend: Send + Sync {
     ) -> Result<(), String>;
     async fn get_user_config_encrypted(&self, user_id: &str) -> Result<Option<String>, String>;
     async fn delete_user_config(&self, user_id: &str) -> Result<bool, String>;
+
+    async fn insert_usage_log(
+        &self,
+        method: &str,
+        auth_mode: &str,
+        ip_hash: &str,
+        status_code: u16,
+    ) -> Result<(), String>;
+    async fn get_persistent_usage_stats(&self) -> Result<(u64, u64), String>;
 }
 
 pub struct SupabaseDb {
@@ -648,5 +657,68 @@ impl DatabaseBackend for SupabaseDb {
         }
         let rows: Vec<serde_json::Value> = res.json().await.unwrap_or_default();
         Ok(!rows.is_empty())
+    }
+
+    async fn insert_usage_log(
+        &self,
+        method: &str,
+        auth_mode: &str,
+        ip_hash: &str,
+        status_code: u16,
+    ) -> Result<(), String> {
+        let url = format!("{}/mcp_usage_logs", self.rest_base);
+        let body = serde_json::json!({
+            "method": method,
+            "auth_mode": auth_mode,
+            "ip_hash": ip_hash,
+            "status_code": status_code as i32,
+        });
+
+        let res = self
+            .auth_headers(self.client.post(&url))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Supabase insertUsageLog error: {e}"))?;
+
+        if !res.status().is_success() {
+            let txt = res.text().await.unwrap_or_default();
+            return Err(format!("Supabase insertUsageLog error: {txt}"));
+        }
+        Ok(())
+    }
+
+    async fn get_persistent_usage_stats(&self) -> Result<(u64, u64), String> {
+        let url = format!(
+            "{}/mcp_usage_logs?select=ip_hash&order=id.desc&limit=5000",
+            self.rest_base
+        );
+        let res = self
+            .auth_headers(self.client.get(&url))
+            .header("Prefer", "count=exact")
+            .send()
+            .await
+            .map_err(|e| format!("Supabase getPersistentUsageStats error: {e}"))?;
+
+        if !res.status().is_success() {
+            let txt = res.text().await.unwrap_or_default();
+            return Err(format!("Supabase getPersistentUsageStats error: {txt}"));
+        }
+
+        let exact_total = res
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split('/').nth(1))
+            .and_then(|n| n.parse::<u64>().ok());
+
+        #[derive(Deserialize)]
+        struct IpRow {
+            ip_hash: String,
+        }
+        let rows: Vec<IpRow> = res.json().await.unwrap_or_default();
+        let total = exact_total.unwrap_or(rows.len() as u64);
+        let unique_ips: HashSet<&str> = rows.iter().map(|r| r.ip_hash.as_str()).collect();
+        Ok((total, unique_ips.len() as u64))
     }
 }
