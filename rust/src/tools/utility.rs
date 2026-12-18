@@ -342,7 +342,12 @@ pub async fn generate_qr_code(
                         telegram_message_id = Some(res.message_id);
                     }
                     Err(e) => {
-                        telegram_note = Some(format!("Gagal kirim ke Telegram: {e}"));
+                        let hint = if e.contains("chat not found") {
+                            " — Pastikan Anda sudah menekan /start pada bot Telegram Anda dan Chat ID di /dashboard sudah benar."
+                        } else {
+                            ""
+                        };
+                        telegram_note = Some(format!("Gagal kirim ke Telegram: {e}{hint}"));
                     }
                 }
             } else {

@@ -37,7 +37,16 @@ struct HealthCheckResult {
 async fn check_ssl_certificate(hostname: &str, port: u16) -> SslInfo {
     let mut root_store = RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = ClientConfig::builder()
+    let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+    let Ok(builder) = ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions() else {
+        return SslInfo {
+            valid: false,
+            expires_at: None,
+            days_remaining: None,
+            error: Some("TLS provider init error".to_string()),
+        };
+    };
+    let config = builder
         .with_root_certificates(root_store)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(config));
@@ -211,8 +220,16 @@ pub async fn check_services_health(
     }
     let mut results = Vec::new();
     while let Some(res) = join_set.join_next().await {
-        if let Ok(r) = res {
-            results.push(r);
+        match res {
+            Ok(r) => results.push(r),
+            Err(e) => results.push(HealthCheckResult {
+                url: "unknown".to_string(),
+                ok: false,
+                status_code: None,
+                latency_ms: 0,
+                ssl: None,
+                error: Some(format!("Task error: {e}")),
+            }),
         }
     }
     let healthy = results.iter().filter(|r| r.ok).count();
