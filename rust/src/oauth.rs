@@ -91,6 +91,8 @@ struct GoogleOAuthStatePayload {
     typ: String,
     state: String,
     nonce: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    return_to: Option<String>,
     exp: i64,
 }
 
@@ -235,22 +237,40 @@ pub fn verify_dashboard_session_token(token: &str, secret: &str) -> Option<Dashb
     })
 }
 
-pub fn create_google_oauth_state_token(state: &str, nonce: &str, secret: &str) -> String {
+pub fn sanitize_relative_return_to(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.starts_with('/') && !s.starts_with("//") && !s.contains('\r') && !s.contains('\n') {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn create_google_oauth_state_token(
+    state: &str,
+    nonce: &str,
+    return_to: Option<&str>,
+    secret: &str,
+) -> String {
     let now = Utc::now().timestamp();
     sign_token(
         &GoogleOAuthStatePayload {
             typ: "google_state".to_string(),
             state: state.to_string(),
             nonce: nonce.to_string(),
+            return_to: sanitize_relative_return_to(return_to),
             exp: now + 600,
         },
         secret,
     )
 }
 
-pub fn verify_google_oauth_state_token(token: &str, secret: &str) -> Option<(String, String)> {
+pub fn verify_google_oauth_state_token(
+    token: &str,
+    secret: &str,
+) -> Option<(String, String, Option<String>)> {
     let p: GoogleOAuthStatePayload = verify_signed_token(token, secret, "google_state")?;
-    Some((p.state, p.nonce))
+    Some((p.state, p.nonce, p.return_to))
 }
 
 pub struct BearerAuthContext {
@@ -303,6 +323,7 @@ pub async fn resolve_bearer_auth_context(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_authorize_html(
     client_id: &str,
     redirect_uri: &str,
@@ -311,12 +332,31 @@ fn render_authorize_html(
     code_challenge_method: &str,
     scope: &str,
     signed_in_email: Option<&str>,
+    has_direct_google: bool,
     error: Option<&str>,
 ) -> String {
+    let return_to = format!(
+        "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&state={}&code_challenge={}&code_challenge_method={}&scope={}",
+        urlencoding::encode(client_id),
+        urlencoding::encode(redirect_uri),
+        urlencoding::encode(state),
+        urlencoding::encode(code_challenge),
+        urlencoding::encode(code_challenge_method),
+        urlencoding::encode(scope),
+    );
+    let switch_url = format!(
+        "/dashboard/logout?return_to={}",
+        urlencoding::encode(&return_to)
+    );
+    let google_direct_url = format!(
+        "/dashboard/auth/google?return_to={}",
+        urlencoding::encode(&return_to)
+    );
+
     let error_banner = error
         .map(|e| {
             format!(
-                r#"<div style="background:rgba(220,38,38,0.1);border:1px solid rgba(220,38,38,0.3);color:#dc2626;padding:10px 12px;border-radius:8px;margin-bottom:16px;font-size:13px;">{}</div>"#,
+                r#"<div style="background:var(--err-bg);border:1px solid var(--err-border);color:var(--err-text);padding:10px 12px;border-radius:10px;margin-bottom:16px;font-size:12.5px;">{}</div>"#,
                 escape_html_attr(e)
             )
         })
@@ -325,57 +365,129 @@ fn render_authorize_html(
     let auth_section = match signed_in_email {
         Some(email) => format!(
             r#"
-      <div style="background:rgba(22,163,74,0.1);border:1px solid rgba(22,163,74,0.3);color:#15803d;padding:10px 12px;border-radius:8px;margin-bottom:16px;font-size:13px;">
-        <span data-i18n-en="Signed in as" data-i18n-id="Masuk sebagai">Signed in as</span>
-        <strong>{}</strong>
+      <div style="background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok-text);padding:12px 14px;border-radius:12px;margin-bottom:16px;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div>
+          <div style="font-size:11px;opacity:0.85;" data-i18n-en="Signed in as" data-i18n-id="Masuk sebagai">Signed in as</div>
+          <strong>{}</strong>
+        </div>
+        <a href="{}" style="padding:5px 10px;border-radius:8px;border:1px solid var(--ok-border);background:var(--surface-solid);color:var(--text);text-decoration:none;font-size:11.5px;font-weight:600;white-space:nowrap;" data-i18n-en="Switch account" data-i18n-id="Ganti akun">Switch account</a>
       </div>
-      <button type="submit" style="width:100%;padding:11px 16px;border:none;border-radius:8px;background:#2563eb;color:#ffffff;font-size:14px;font-weight:600;cursor:pointer;" data-i18n-en="Approve &amp; Connect" data-i18n-id="Setujui &amp; Hubungkan">Approve &amp; Connect</button>
+      <button type="submit" class="btn-primary" data-i18n-en="Approve &amp; Connect" data-i18n-id="Setujui &amp; Hubungkan">Approve &amp; Connect</button>
     "#,
-            escape_html_attr(email)
+            escape_html_attr(email),
+            escape_html_attr(&switch_url),
         ),
-        None => r#"
-      <a href="/dashboard" target="_blank" rel="noopener noreferrer" style="display:flex;align-items:center;justify-content:center;gap:8px;width:100%;box-sizing:border-box;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);text-decoration:none;font-size:13px;font-weight:600;margin-bottom:12px;" data-i18n-en="Open Dashboard to Sign In (Google / Email) ↗" data-i18n-id="Buka Dashboard untuk Login (Google / Email) ↗">Open Dashboard to Sign In (Google / Email) ↗</a>
-      <p style="margin:0 0 12px;font-size:12px;color:var(--muted);line-height:1.5;" data-i18n-en="Sign in on the Dashboard first and refresh this page, or paste your Personal Access Token below:" data-i18n-id="Login di Dashboard terlebih dahulu lalu refresh halaman ini, atau tempel Personal Access Token Anda di bawah:">Sign in on the Dashboard first and refresh this page, or paste your Personal Access Token below:</p>
-      <label for="admin_token" style="display:block;font-size:13px;font-weight:600;margin-bottom:6px;color:var(--text);" data-i18n-en="Personal Access Token" data-i18n-id="Personal Access Token">Personal Access Token</label>
-      <input
-        id="admin_token"
-        name="admin_token"
-        type="password"
-        required
-        autocomplete="current-password"
-        placeholder="Paste your token from /dashboard"
-        style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px;margin-bottom:16px;"
-      />
-      <button type="submit" style="width:100%;padding:11px 16px;border:none;border-radius:8px;background:#2563eb;color:#ffffff;font-size:14px;font-weight:600;cursor:pointer;" data-i18n-en="Approve &amp; Continue" data-i18n-id="Setujui &amp; Lanjutkan">Approve &amp; Continue</button>
-    "#.to_string(),
+        None => {
+            let google_btn = if has_direct_google {
+                format!(
+                    r##"<a href="{}" class="btn-alt" style="margin-bottom:10px;">
+        <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+          <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+          <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+          <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+        </svg>
+        <span data-i18n-en="Continue with Google" data-i18n-id="Masuk dengan Google">Continue with Google</span>
+      </a>"##,
+                    escape_html_attr(&google_direct_url)
+                )
+            } else {
+                String::new()
+            };
+
+            format!(
+                r#"
+      {google_btn}
+      <a href="/dashboard" target="_blank" rel="noopener noreferrer" class="btn-alt" style="margin-bottom:14px;" data-i18n-en="Open Dashboard (Email / Passkey) ↗" data-i18n-id="Buka Dashboard (Email / Passkey) ↗">Open Dashboard (Email / Passkey) ↗</a>
+      <div style="border-top:1px solid var(--border);padding-top:14px;">
+        <label for="admin_token" style="display:block;font-size:12px;font-weight:600;margin-bottom:6px;color:var(--muted);" data-i18n-en="Or paste Personal Access Token" data-i18n-id="Atau tempel Personal Access Token">Or paste Personal Access Token</label>
+        <input
+          id="admin_token"
+          name="admin_token"
+          type="password"
+          required
+          autocomplete="current-password"
+          placeholder="Paste token from /dashboard"
+          class="input-field"
+        />
+        <button type="submit" class="btn-primary" data-i18n-en="Approve &amp; Continue" data-i18n-id="Setujui &amp; Lanjutkan">Approve &amp; Continue</button>
+      </div>
+    "#
+            )
+        }
     };
 
     format!(
-        r#"<!DOCTYPE html>
+        r##"<!DOCTYPE html>
 <html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Authorize Personal MCP Hub</title>
+  <title>Authorize — Personal MCP Hub</title>
   <link rel="icon" type="image/png" href="/icon.png" />
   <style>
-    :root, [data-theme="light"] {{ --bg: #F6F8FC; --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56,189,248,0.14), transparent); --card: rgba(255,255,255,0.92); --text: #0F172A; --muted: #475569; --border: rgba(15,23,42,0.1); --input-bg: #F1F5F9; }}
-    [data-theme="dark"] {{ --bg: #07090E; --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56,189,248,0.16), transparent); --card: rgba(17,20,28,0.88); --text: #F8FAFC; --muted: #94A3B8; --border: rgba(255,255,255,0.1); --input-bg: #181C27; }}
+    :root, [data-theme="light"] {{
+      --bg: #F6F8FC;
+      --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56,189,248,0.14), transparent);
+      --card: rgba(255,255,255,0.92);
+      --surface-solid: #FFFFFF;
+      --text: #0F172A;
+      --muted: #475569;
+      --border: rgba(15,23,42,0.1);
+      --input-bg: #F1F5F9;
+      --accent: #0284C7;
+      --accent-2: #4F46E5;
+      --ok-bg: rgba(16,185,129,0.1);
+      --ok-text: #059669;
+      --ok-border: rgba(16,185,129,0.28);
+      --err-bg: rgba(239,68,68,0.1);
+      --err-text: #DC2626;
+      --err-border: rgba(239,68,68,0.28);
+    }}
+    [data-theme="dark"] {{
+      --bg: #07090E;
+      --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56,189,248,0.16), transparent);
+      --card: rgba(17,20,28,0.88);
+      --surface-solid: #11141C;
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+      --border: rgba(255,255,255,0.1);
+      --input-bg: #181C27;
+      --accent: #38BDF8;
+      --accent-2: #818CF8;
+      --ok-bg: rgba(16,185,129,0.12);
+      --ok-text: #34D399;
+      --ok-border: rgba(16,185,129,0.3);
+      --err-bg: rgba(239,68,68,0.12);
+      --err-text: #F87171;
+      --err-border: rgba(239,68,68,0.3);
+    }}
+    * {{ box-sizing: border-box; }}
     body {{ font-family: 'Inter', system-ui, -apple-system, sans-serif; background-color: var(--bg); background-image: var(--bg-glow); background-attachment: fixed; color: var(--text); display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; -webkit-font-smoothing: antialiased; }}
+    .card {{ position: relative; overflow: hidden; background: var(--card); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid var(--border); border-radius: 20px; max-width: 450px; width: 100%; padding: 28px; box-shadow: 0 12px 32px rgba(0,0,0,0.12); }}
+    .card::before {{ content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }}
+    .btn-primary {{ width: 100%; padding: 11px 16px; border: none; border-radius: 10px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #FFFFFF; font-size: 14px; font-weight: 600; cursor: pointer; }}
+    .btn-alt {{ display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); text-decoration: none; font-size: 13px; font-weight: 600; cursor: pointer; }}
+    .input-field {{ width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); font-size: 13.5px; margin-bottom: 14px; outline: none; font-family: ui-monospace, monospace; }}
+    .input-field:focus {{ border-color: var(--accent); }}
+    .client-pill {{ display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--input-bg); border: 1px solid var(--border); font-family: ui-monospace, monospace; font-size: 12px; color: var(--accent); word-break: break-all; }}
   </style>
 </head>
 <body>
-  <div style="background:var(--card);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--border);border-radius:20px;max-width:440px;width:100%;padding:28px;box-shadow:0 12px 32px rgba(0,0,0,0.12);">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;">
+  <div class="card">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;">
       <div style="display:flex;align-items:center;gap:10px;">
-        <img src="/icon.png" alt="MCP" width="28" height="28" style="border-radius:6px;" />
-        <h1 style="margin:0;font-size:18px;color:var(--text);" data-i18n-en="Authorize Personal MCP Hub" data-i18n-id="Otorisasi Personal MCP Hub">Authorize Personal MCP Hub</h1>
+        <img src="/icon.png" alt="MCP" width="34" height="34" style="border-radius:9px;border:1px solid var(--border);" />
+        <div>
+          <h1 style="margin:0;font-size:16.5px;color:var(--text);letter-spacing:-0.01em;" data-i18n-en="Authorize Personal MCP Hub" data-i18n-id="Otorisasi Personal MCP Hub">Authorize Personal MCP Hub</h1>
+          <div style="font-size:11.5px;color:var(--muted);">OAuth 2.1 &bull; Scope: <span style="font-family:ui-monospace,monospace;">{scope_attr}</span></div>
+        </div>
       </div>
-      <button type="button" onclick="toggleLang()" id="lang-btn" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;">ID</button>
+      <button type="button" onclick="toggleLang()" id="lang-btn" style="padding:5px 9px;border-radius:8px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;">ID</button>
     </div>
-    <p style="margin:0 0 18px;font-size:14px;color:var(--muted);line-height:1.5;">
+    <p style="margin:0 0 18px;font-size:13.5px;color:var(--muted);line-height:1.55;">
       <span data-i18n-en="Application" data-i18n-id="Aplikasi">Application</span>
-      <strong style="color:var(--text);">{client_id_attr}</strong>
+      <span class="client-pill">{client_id_attr}</span>
       <span data-i18n-en="is requesting access to your MCP Hub tools." data-i18n-id="meminta izin akses ke tools MCP Hub Anda.">is requesting access to your MCP Hub tools.</span>
     </p>
     {error_banner}
@@ -391,7 +503,7 @@ fn render_authorize_html(
   </div>
   <script>
     (function() {{
-      var t = localStorage.getItem('mcp-theme') || 'light';
+      var t = localStorage.getItem('mcp-theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
       document.documentElement.setAttribute('data-theme', t);
       var lang = localStorage.getItem('mcp-lang') || 'en';
       applyLang(lang);
@@ -413,7 +525,7 @@ fn render_authorize_html(
     }}
   </script>
 </body>
-</html>"#,
+</html>"##,
         client_id_attr = escape_html_attr(client_id),
         redirect_uri_attr = escape_html_attr(redirect_uri),
         state_attr = escape_html_attr(state),
@@ -609,6 +721,9 @@ async fn oauth_authorize_get(
         .or_else(|| jar.get("mcp_pub_session"))
         .and_then(|c| verify_dashboard_session_token(c.value(), &state.env.mcp_secret_token));
 
+    let has_direct_google = !state.env.google_oauth_client_id.is_empty()
+        && !state.env.google_oauth_client_secret.is_empty();
+
     Html(render_authorize_html(
         client_id,
         redirect_uri,
@@ -617,6 +732,7 @@ async fn oauth_authorize_get(
         code_challenge_method,
         scope,
         session.as_ref().map(|s| s.email.as_str()),
+        has_direct_google,
         None,
     ))
     .into_response()
@@ -673,6 +789,9 @@ async fn oauth_authorize_post(
         authorized_sub = Some(s.email.clone());
     }
 
+    let has_direct_google = !state.env.google_oauth_client_id.is_empty()
+        && !state.env.google_oauth_client_secret.is_empty();
+
     let Some(sub) = authorized_sub else {
         return (
             StatusCode::FORBIDDEN,
@@ -684,6 +803,7 @@ async fn oauth_authorize_post(
                 code_challenge_method,
                 scope,
                 session.as_ref().map(|s| s.email.as_str()),
+                has_direct_google,
                 Some("Invalid token. Please sign in at /dashboard or enter a valid Personal Access Token."),
             )),
         )

@@ -15,8 +15,8 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use crate::config::EnvConfig;
 use crate::oauth::{
     create_dashboard_session_token, create_google_oauth_state_token, create_personal_access_token,
-    escape_html_attr, hash_token, timing_safe_equal_str, verify_dashboard_session_token,
-    verify_google_oauth_state_token,
+    escape_html_attr, hash_token, sanitize_relative_return_to, timing_safe_equal_str,
+    verify_dashboard_session_token, verify_google_oauth_state_token,
 };
 use crate::services::db::{NewPersonalToken, PersonalTokenRow};
 use crate::services::telegram_bot::{SendTelegramOptions, send_telegram_message};
@@ -820,6 +820,7 @@ async fn dashboard_get(
 async fn dashboard_google_oauth_start(
     State(state): State<Arc<AppState>>,
     jar: CookieJar,
+    Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if state.env.google_oauth_client_id.is_empty() || state.env.google_oauth_client_secret.is_empty() {
         return Redirect::to(&build_supabase_google_login_url(&state.env)).into_response();
@@ -830,6 +831,7 @@ async fn dashboard_google_oauth_start(
     let signed_cookie = create_google_oauth_state_token(
         &oauth_state,
         &nonce,
+        q.get("return_to").map(String::as_str),
         &state.env.mcp_secret_token,
     );
 
@@ -901,7 +903,7 @@ async fn dashboard_google_oauth_callback(
             .into_response();
     }
 
-    let Some((expected_state, nonce)) = state_cookie_val
+    let Some((expected_state, nonce, return_to)) = state_cookie_val
         .as_deref()
         .and_then(|v| verify_google_oauth_state_token(v, &state.env.mcp_secret_token))
     else {
@@ -1053,7 +1055,9 @@ async fn dashboard_google_oauth_callback(
         &state.env,
         7 * 86400,
     ));
-    (jar, Redirect::to("/dashboard")).into_response()
+    let dest = sanitize_relative_return_to(return_to.as_deref())
+        .unwrap_or_else(|| "/dashboard".to_string());
+    (jar, Redirect::to(&dest)).into_response()
 }
 
 async fn dashboard_auth_callback(
@@ -1303,12 +1307,17 @@ async fn dashboard_auth_register(
     .into_response()
 }
 
-async fn dashboard_logout(jar: CookieJar) -> Response {
+async fn dashboard_logout(
+    jar: CookieJar,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let jar = jar
         .remove(removal_cookie(DASH_SESSION_COOKIE))
         .remove(removal_cookie(NEW_TOKEN_FLASH_COOKIE))
         .remove(removal_cookie(CONFIG_NOTICE_COOKIE));
-    (jar, Redirect::to("/dashboard")).into_response()
+    let dest = sanitize_relative_return_to(q.get("return_to").map(String::as_str))
+        .unwrap_or_else(|| "/dashboard".to_string());
+    (jar, Redirect::to(&dest)).into_response()
 }
 
 async fn dashboard_config_save(
