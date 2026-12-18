@@ -166,6 +166,10 @@ const SVG_GLOBE: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill=
 const SVG_CHEVRON: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
 const SVG_ARROW: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>"#;
 const SVG_SEARCH: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>"#;
+const SVG_ACTIVITY: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>"#;
+const SVG_USERS: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>"#;
+const SVG_LAYERS: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>"#;
+const SVG_SHIELD: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>"#;
 
 pub fn render_public_home_page(
     state: &AppState,
@@ -422,7 +426,26 @@ pub fn render_public_home_page(
       flex: 1; min-width: 220px; border: none; background: transparent;
       color: var(--accent); font-family: var(--mono); font-size: 13.5px; font-weight: 600; outline: none; padding: 4px 6px;
     }}
-    .meta-row {{ display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }}
+    .meta-row {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 20px; }}
+    .stat-card {{
+      position: relative; overflow: hidden;
+      display: flex; align-items: center; gap: 12px;
+      padding: 14px 16px; border-radius: 14px;
+      background: var(--surface-solid); border: 1px solid var(--border);
+      transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
+    }}
+    .stat-card:hover {{ transform: translateY(-2px); border-color: var(--border-strong); box-shadow: var(--shadow); }}
+    .stat-icon {{
+      width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center;
+    }}
+    .stat-icon.sky {{ background: rgba(2, 132, 199, 0.12); color: var(--accent); }}
+    .stat-icon.emerald {{ background: rgba(16, 185, 129, 0.12); color: var(--ok-text); }}
+    .stat-icon.indigo {{ background: rgba(79, 70, 229, 0.12); color: var(--accent-2); }}
+    .stat-icon.amber {{ background: rgba(245, 158, 11, 0.12); color: var(--warn-text); }}
+    .stat-val {{ font-size: 18px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; }}
+    .stat-lbl {{ font-size: 11.5px; font-weight: 600; color: var(--muted); }}
+    .stat-sub {{ font-size: 11px; color: var(--dim); margin-top: 1px; }}
     .card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 22px; box-shadow: var(--shadow); }}
     .card h2 {{ margin: 0 0 14px; font-size: 17px; letter-spacing: -0.015em; }}
     .tabs {{ display: inline-flex; gap: 4px; padding: 4px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); margin-bottom: 16px; }}
@@ -531,11 +554,38 @@ pub fn render_public_home_page(
       </div>
 
       <div class="meta-row">
-        <span class="pill" data-i18n-en="{total_requests} Total Requests" data-i18n-id="{total_requests} Total Request">{total_requests} Total Requests</span>
-        <span class="pill" data-i18n-en="{unique_users} Unique Users" data-i18n-id="{unique_users} Pengguna Unik">{unique_users} Unique Users</span>
-        <span class="pill" data-i18n-en="{tool_count} Built-in Tools" data-i18n-id="{tool_count} Tool Siap Pakai">{tool_count} Built-in Tools</span>
-        <span class="pill" data-i18n-en="Rate limit: {rl_max} req / {window_secs}s" data-i18n-id="Batas: {rl_max} req / {window_secs} detik">Rate limit: {rl_max} req / {window_secs}s</span>
-        <span class="pill" data-i18n-en="AES-256-GCM Per-User Vault" data-i18n-id="Vault Terenkripsi AES-256-GCM">AES-256-GCM Per-User Vault</span>
+        <div class="stat-card">
+          <div class="stat-icon sky">{SVG_ACTIVITY}</div>
+          <div>
+            <div class="stat-val">{total_requests}</div>
+            <div class="stat-lbl" data-i18n-en="Total Requests" data-i18n-id="Total Request">Total Requests</div>
+            <div class="stat-sub" data-i18n-en="Persistent counter" data-i18n-id="Tersimpan permanen">Persistent counter</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon emerald">{SVG_USERS}</div>
+          <div>
+            <div class="stat-val">{unique_users}</div>
+            <div class="stat-lbl" data-i18n-en="Unique Users" data-i18n-id="Pengguna Unik">Unique Users</div>
+            <div class="stat-sub" data-i18n-en="Active AI clients" data-i18n-id="Klien AI aktif">Active AI clients</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon indigo">{SVG_LAYERS}</div>
+          <div>
+            <div class="stat-val">{tool_count} Tools</div>
+            <div class="stat-lbl" data-i18n-en="Built-in Capabilities" data-i18n-id="Fitur Siap Pakai">Built-in Capabilities</div>
+            <div class="stat-sub" data-i18n-en="Public &amp; OAuth Vault" data-i18n-id="Publik &amp; OAuth Vault">Public &amp; OAuth Vault</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon amber">{SVG_SHIELD}</div>
+          <div>
+            <div class="stat-val">{rl_max} / {window_secs}s</div>
+            <div class="stat-lbl" data-i18n-en="Rate Limit &amp; Vault" data-i18n-id="Batas Aman &amp; Vault">Rate Limit &amp; Vault</div>
+            <div class="stat-sub">AES-256-GCM Encrypted</div>
+          </div>
+        </div>
       </div>
     </section>
 

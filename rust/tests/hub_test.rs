@@ -1145,8 +1145,8 @@ async fn test_persistent_usage_stats_on_public_homepage() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let html = read_body_str(resp).await;
-    assert!(html.contains("3 Total Requests"));
-    assert!(html.contains("2 Unique Users"));
+    assert!(html.contains(">3<") && html.contains("Total Requests"));
+    assert!(html.contains(">2<") && html.contains("Unique Users"));
 }
 
 #[test]
