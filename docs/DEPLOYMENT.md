@@ -29,6 +29,9 @@ Panduan ini mencakup setup database Supabase, konfigurasi environment variables,
 | `CONFIG_ENCRYPTION_KEY` | Disarankan | `vault:<MCP_SECRET_TOKEN>` | Master key enkripsi AES-256-GCM vault user |
 | `MCP_OAUTH_CLIENT_ID` | Tidak | `""` | Client ID OAuth statis opsional |
 | `MCP_OAUTH_CLIENT_SECRET` | Tidak | `""` | Client Secret OAuth statis opsional |
+| `GOOGLE_OAUTH_CLIENT_ID` | Tidak | `""` | Direct Google OAuth Client ID (agar layar Google tampilkan domain sendiri) |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | Tidak | `""` | Direct Google OAuth Client Secret |
+| `GOOGLE_OAUTH_REDIRECT_URI` | Tidak | `<PUBLIC_BASE_URL>/dashboard/auth/google/callback` | Redirect URI Direct Google OAuth |
 | `TELEGRAM_BOT_TOKEN` | **Ya** | - | Token Bot Telegram default dari `@BotFather` |
 | `TELEGRAM_ALLOWED_CHAT_ID` | **Ya** | - | Chat ID Telegram yang diizinkan untuk webhook |
 | `TELEGRAM_WEBHOOK_SECRET` | **Ya** | - | Secret minimal 8 karakter untuk validasi webhook |

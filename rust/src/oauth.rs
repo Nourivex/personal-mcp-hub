@@ -86,6 +86,14 @@ struct DashboardSessionPayload {
     exp: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct GoogleOAuthStatePayload {
+    typ: String,
+    state: String,
+    nonce: String,
+    exp: i64,
+}
+
 pub fn timing_safe_equal_str(a: &str, b: &str) -> bool {
     if a.len() != b.len() {
         return false;
@@ -225,6 +233,24 @@ pub fn verify_dashboard_session_token(token: &str, secret: &str) -> Option<Dashb
         role: p.role,
         login_at: p.login_at,
     })
+}
+
+pub fn create_google_oauth_state_token(state: &str, nonce: &str, secret: &str) -> String {
+    let now = Utc::now().timestamp();
+    sign_token(
+        &GoogleOAuthStatePayload {
+            typ: "google_state".to_string(),
+            state: state.to_string(),
+            nonce: nonce.to_string(),
+            exp: now + 600,
+        },
+        secret,
+    )
+}
+
+pub fn verify_google_oauth_state_token(token: &str, secret: &str) -> Option<(String, String)> {
+    let p: GoogleOAuthStatePayload = verify_signed_token(token, secret, "google_state")?;
+    Some((p.state, p.nonce))
 }
 
 pub struct BearerAuthContext {

@@ -14,8 +14,9 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 
 use crate::config::EnvConfig;
 use crate::oauth::{
-    create_dashboard_session_token, create_personal_access_token, escape_html_attr, hash_token,
-    timing_safe_equal_str, verify_dashboard_session_token,
+    create_dashboard_session_token, create_google_oauth_state_token, create_personal_access_token,
+    escape_html_attr, hash_token, timing_safe_equal_str, verify_dashboard_session_token,
+    verify_google_oauth_state_token,
 };
 use crate::services::db::{NewPersonalToken, PersonalTokenRow};
 use crate::services::telegram_bot::{SendTelegramOptions, send_telegram_message};
@@ -28,6 +29,7 @@ use crate::state::AppState;
 const DASH_SESSION_COOKIE: &str = "mcp_pub_session";
 const NEW_TOKEN_FLASH_COOKIE: &str = "mcp_new_token_flash";
 const CONFIG_NOTICE_COOKIE: &str = "mcp_cfg_notice";
+const GOOGLE_OAUTH_STATE_COOKIE: &str = "mcp_google_oauth_state";
 
 const SVG_SUN: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>"#;
 const SVG_MOON: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>"#;
@@ -58,6 +60,14 @@ fn build_supabase_google_login_url(env: &EnvConfig) -> String {
         "{base}/auth/v1/authorize?provider=google&redirect_to={}",
         urlencoding::encode(&redirect_to)
     )
+}
+
+fn build_google_login_url(env: &EnvConfig) -> String {
+    if !env.google_oauth_client_id.is_empty() && !env.google_oauth_client_secret.is_empty() {
+        "/dashboard/auth/google".to_string()
+    } else {
+        build_supabase_google_login_url(env)
+    }
 }
 
 fn parse_form_or_json(headers: &HeaderMap, body: &Bytes) -> HashMap<String, String> {
@@ -737,7 +747,7 @@ async fn dashboard_get(
         let show_admin = q.get("admin").map(String::as_str) == Some("1");
         let auth_error = q.get("auth_error").map(String::as_str);
         return Html(render_auth_page(
-            &build_supabase_google_login_url(&state.env),
+            &build_google_login_url(&state.env),
             show_admin,
             auth_error,
             None,
@@ -784,6 +794,245 @@ async fn dashboard_get(
     );
 
     (jar, Html(html)).into_response()
+}
+
+async fn dashboard_google_oauth_start(
+    State(state): State<Arc<AppState>>,
+    jar: CookieJar,
+) -> Response {
+    if state.env.google_oauth_client_id.is_empty() || state.env.google_oauth_client_secret.is_empty() {
+        return Redirect::to(&build_supabase_google_login_url(&state.env)).into_response();
+    }
+
+    let oauth_state = uuid::Uuid::new_v4().to_string();
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let signed_cookie = create_google_oauth_state_token(
+        &oauth_state,
+        &nonce,
+        &state.env.mcp_secret_token,
+    );
+
+    let auth_url = format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&state={}&nonce={}&prompt=select_account",
+        urlencoding::encode(&state.env.google_oauth_client_id),
+        urlencoding::encode(&state.env.google_oauth_redirect_uri),
+        urlencoding::encode("openid email profile"),
+        urlencoding::encode(&oauth_state),
+        urlencoding::encode(&nonce),
+    );
+
+    let jar = jar.add(build_cookie(
+        GOOGLE_OAUTH_STATE_COOKIE,
+        signed_cookie,
+        &state.env,
+        600,
+    ));
+    (jar, Redirect::to(&auth_url)).into_response()
+}
+
+fn decode_jwt_email_unverified(id_token: &str) -> Option<String> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let payload_b64 = id_token.split('.').nth(1)?;
+    let raw = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    val.get("email")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+async fn dashboard_google_oauth_callback(
+    State(state): State<Arc<AppState>>,
+    jar: CookieJar,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let google_url = build_google_login_url(&state.env);
+    let state_cookie_val = jar.get(GOOGLE_OAUTH_STATE_COOKIE).map(|c| c.value().to_string());
+    let clean_jar = jar.remove(removal_cookie(GOOGLE_OAUTH_STATE_COOKIE));
+
+    if let Some(err) = q.get("error_description").or_else(|| q.get("error")) {
+        return (
+            StatusCode::BAD_REQUEST,
+            clean_jar,
+            Html(render_auth_page(
+                &google_url,
+                false,
+                Some(&format!("Google sign-in failed: {err}")),
+                None,
+            )),
+        )
+            .into_response();
+    }
+
+    let code = q.get("code").map(String::as_str).unwrap_or("");
+    let incoming_state = q.get("state").map(String::as_str).unwrap_or("");
+    if code.is_empty() || incoming_state.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            clean_jar,
+            Html(render_auth_page(
+                &google_url,
+                false,
+                Some("Missing authorization code or state from Google."),
+                None,
+            )),
+        )
+            .into_response();
+    }
+
+    let Some((expected_state, nonce)) = state_cookie_val
+        .as_deref()
+        .and_then(|v| verify_google_oauth_state_token(v, &state.env.mcp_secret_token))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            clean_jar,
+            Html(render_auth_page(
+                &google_url,
+                false,
+                Some("Google OAuth session expired or invalid. Please try again."),
+                None,
+            )),
+        )
+            .into_response();
+    };
+
+    if !timing_safe_equal_str(incoming_state, &expected_state) {
+        return (
+            StatusCode::BAD_REQUEST,
+            clean_jar,
+            Html(render_auth_page(
+                &google_url,
+                false,
+                Some("Google OAuth state mismatch. Please try again."),
+                None,
+            )),
+        )
+            .into_response();
+    }
+
+    // 1. Exchange code at Google for id_token
+    let token_res = state
+        .http
+        .post("https://oauth2.googleapis.com/token")
+        .form(&[
+            ("code", code),
+            ("client_id", state.env.google_oauth_client_id.as_str()),
+            ("client_secret", state.env.google_oauth_client_secret.as_str()),
+            ("redirect_uri", state.env.google_oauth_redirect_uri.as_str()),
+            ("grant_type", "authorization_code"),
+        ])
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await;
+
+    let Ok(token_resp) = token_res else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            clean_jar,
+            Html(render_auth_page(
+                &google_url,
+                false,
+                Some("Failed to contact Google token endpoint."),
+                None,
+            )),
+        )
+            .into_response();
+    };
+
+    if !token_resp.status().is_success() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            clean_jar,
+            Html(render_auth_page(
+                &google_url,
+                false,
+                Some("Google token exchange failed. Please check OAuth credentials."),
+                None,
+            )),
+        )
+            .into_response();
+    }
+
+    #[derive(serde::Deserialize)]
+    struct GoogleTokenResp {
+        id_token: Option<String>,
+    }
+    let g_tok: GoogleTokenResp = token_resp.json().await.unwrap_or(GoogleTokenResp { id_token: None });
+    let Some(id_token) = g_tok.id_token else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            clean_jar,
+            Html(render_auth_page(
+                &google_url,
+                false,
+                Some("Google did not return an ID token."),
+                None,
+            )),
+        )
+            .into_response();
+    };
+
+    // 2. Register/sign-in user in Supabase Auth via id_token
+    let api_key = if state.env.supabase_anon_key.is_empty() {
+        &state.env.supabase_service_role_key
+    } else {
+        &state.env.supabase_anon_key
+    };
+    let supa_url = format!(
+        "{}/auth/v1/token?grant_type=id_token",
+        state.env.supabase_url.trim_end_matches('/')
+    );
+    let supa_res = state
+        .http
+        .post(&supa_url)
+        .header("apikey", api_key)
+        .json(&serde_json::json!({
+            "provider": "google",
+            "id_token": id_token,
+            "nonce": nonce,
+        }))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await;
+
+    let mut verified_email: Option<String> = None;
+    if let Ok(resp) = supa_res {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                verified_email = val
+                    .get("user")
+                    .and_then(|u| u.get("email"))
+                    .and_then(|e| e.as_str())
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty());
+            }
+        }
+    }
+
+    let email = verified_email.or_else(|| decode_jwt_email_unverified(&id_token));
+    let Some(email) = email else {
+        return (
+            StatusCode::BAD_REQUEST,
+            clean_jar,
+            Html(render_auth_page(
+                &google_url,
+                false,
+                Some("Email address was not returned by your Google account."),
+                None,
+            )),
+        )
+            .into_response();
+    };
+
+    let session_token = create_dashboard_session_token(&email, "user", &state.env.mcp_secret_token);
+    let jar = clean_jar.add(build_cookie(
+        DASH_SESSION_COOKIE,
+        session_token,
+        &state.env,
+        7 * 86400,
+    ));
+    (jar, Redirect::to("/dashboard")).into_response()
 }
 
 async fn dashboard_auth_callback(
@@ -1336,6 +1585,11 @@ async fn dashboard_tokens_revoke(
 pub fn dashboard_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/dashboard", get(dashboard_get))
+        .route("/dashboard/auth/google", get(dashboard_google_oauth_start))
+        .route(
+            "/dashboard/auth/google/callback",
+            get(dashboard_google_oauth_callback),
+        )
         .route("/dashboard/auth/callback", get(dashboard_auth_callback))
         .route("/dashboard/auth/login", post(dashboard_auth_login))
         .route("/dashboard/auth/register", post(dashboard_auth_register))

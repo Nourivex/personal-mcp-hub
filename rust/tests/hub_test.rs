@@ -272,6 +272,9 @@ fn test_env(rate_limit_max: u32) -> EnvConfig {
         config_encryption_key: "test_vault_encryption_key_32bytes!".to_string(),
         mcp_oauth_client_id: "".to_string(),
         mcp_oauth_client_secret: "".to_string(),
+        google_oauth_client_id: "".to_string(),
+        google_oauth_client_secret: "".to_string(),
+        google_oauth_redirect_uri: "https://mcp.example.com/dashboard/auth/google/callback".to_string(),
         telegram_bot_token: "123:test_bot".to_string(),
         telegram_allowed_chat_id: "999999".to_string(),
         telegram_webhook_secret: "wh_secret_1234".to_string(),
@@ -989,4 +992,55 @@ fn test_parse_rss_and_atom_feeds() {
     assert_eq!(atom_items.len(), 1);
     assert_eq!(atom_items[0].title, "Axum 0.8 Notes");
     assert_eq!(atom_items[0].url, "https://example.com/axum");
+}
+
+#[tokio::test]
+async fn test_direct_google_oauth_redirect_and_state_validation() {
+    let db = Arc::new(MockDb::default());
+    let mut env = test_env(60);
+    env.google_oauth_client_id = "test-google-client-id.apps.googleusercontent.com".to_string();
+    env.google_oauth_client_secret = "test-google-client-secret".to_string();
+    let state = AppState::new(env, db, PathBuf::from("../public"));
+    let app = build_router(state);
+
+    // 1. /dashboard login page uses /dashboard/auth/google
+    let dash = app
+        .clone()
+        .oneshot(Request::builder().uri("/dashboard").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(dash.status(), StatusCode::OK);
+    let html = read_body_str(dash).await;
+    assert!(html.contains(r#"href="/dashboard/auth/google""#));
+
+    // 2. /dashboard/auth/google redirects to accounts.google.com with signed state cookie
+    let start = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/dashboard/auth/google")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(start.status(), StatusCode::SEE_OTHER);
+    let loc = start.headers().get(header::LOCATION).unwrap().to_str().unwrap();
+    assert!(loc.starts_with("https://accounts.google.com/o/oauth2/v2/auth"));
+    assert!(loc.contains("test-google-client-id.apps.googleusercontent.com"));
+    let cookie = start.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(cookie.contains("mcp_google_oauth_state="));
+
+    // 3. Callback with mismatched state fails with 400
+    let cb = app
+        .oneshot(
+            Request::builder()
+                .uri("/dashboard/auth/google/callback?code=abc&state=wrong")
+                .header(header::COOKIE, cookie.split(';').next().unwrap())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cb.status(), StatusCode::BAD_REQUEST);
 }

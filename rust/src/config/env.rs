@@ -11,6 +11,9 @@ pub struct EnvConfig {
     pub config_encryption_key: String,
     pub mcp_oauth_client_id: String,
     pub mcp_oauth_client_secret: String,
+    pub google_oauth_client_id: String,
+    pub google_oauth_client_secret: String,
+    pub google_oauth_redirect_uri: String,
 
     // Telegram Bot
     pub telegram_bot_token: String,
@@ -81,6 +84,22 @@ impl EnvConfig {
             .get("MCP_OAUTH_CLIENT_SECRET")
             .cloned()
             .unwrap_or_default();
+
+        let google_oauth_client_id = map
+            .get("GOOGLE_OAUTH_CLIENT_ID")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+
+        let google_oauth_client_secret = map
+            .get("GOOGLE_OAUTH_CLIENT_SECRET")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+
+        let google_oauth_redirect_uri = map
+            .get("GOOGLE_OAUTH_REDIRECT_URI")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("{public_base_url}/dashboard/auth/google/callback"));
 
         let telegram_bot_token = map
             .get("TELEGRAM_BOT_TOKEN")
@@ -170,6 +189,9 @@ impl EnvConfig {
             config_encryption_key,
             mcp_oauth_client_id,
             mcp_oauth_client_secret,
+            google_oauth_client_id,
+            google_oauth_client_secret,
+            google_oauth_redirect_uri,
             telegram_bot_token,
             telegram_allowed_chat_id,
             telegram_webhook_secret,
