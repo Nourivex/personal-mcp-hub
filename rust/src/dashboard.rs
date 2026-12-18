@@ -374,7 +374,14 @@ fn render_dashboard_html(
         .unwrap_or_default();
 
     let notice_box = notice
-        .map(|n| format!(r#"<div style="background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok-text);padding:10px 12px;border-radius:8px;margin-bottom:16px;font-size:12.5px;">{}</div>"#, escape_html_attr(n)))
+        .map(|n| {
+            let is_err = n.to_lowercase().contains("failed") || n.to_lowercase().contains("gagal");
+            if is_err {
+                format!(r#"<div style="background:var(--err-bg);border:1px solid var(--err-border);color:var(--err-text);padding:11px 14px;border-radius:11px;margin-bottom:16px;font-size:12.5px;font-weight:500;">{}</div>"#, escape_html_attr(n))
+            } else {
+                format!(r#"<div style="background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok-text);padding:11px 14px;border-radius:11px;margin-bottom:16px;font-size:12.5px;font-weight:500;">{}</div>"#, escape_html_attr(n))
+            }
+        })
         .unwrap_or_default();
 
     let err_box = error
@@ -419,6 +426,12 @@ fn render_dashboard_html(
             .join("")
     };
 
+    let avatar_char = email
+        .chars()
+        .next()
+        .unwrap_or('U')
+        .to_ascii_uppercase();
+
     let log_rows = if usage.recent_logs.is_empty() {
         r#"<tr><td colspan="7" style="color:var(--dim);" data-i18n-en="No recent usage logs recorded." data-i18n-id="Belum ada aktivitas pemakaian tercatat.">No recent usage logs recorded.</td></tr>"#.to_string()
     } else {
@@ -432,6 +445,11 @@ fn render_dashboard_html(
                     .duration_ms
                     .map(|d| format!("{d} ms"))
                     .unwrap_or_else(|| "-".to_string());
+                let status_badge = if l.status_code >= 400 {
+                    format!(r#"<span class="badge badge-err mono">{}</span>"#, l.status_code)
+                } else {
+                    format!(r#"<span class="badge badge-ok mono">{}</span>"#, l.status_code)
+                };
                 format!(
                     r#"<tr>
               <td class="mono" style="font-size:11px;color:var(--dim);">{}</td>
@@ -440,7 +458,7 @@ fn render_dashboard_html(
               <td class="mono accent">{}</td>
               <td><span class="pill">{}</span></td>
               <td class="mono" style="color:var(--muted);">{}</td>
-              <td class="mono">{}</td>
+              <td>{status_badge}</td>
             </tr>"#,
                     escape_html_attr(&l.timestamp),
                     escape_html_attr(&l.client),
@@ -448,7 +466,6 @@ fn render_dashboard_html(
                     escape_html_attr(detail_str),
                     escape_html_attr(&l.auth_mode),
                     escape_html_attr(&dur_str),
-                    l.status_code
                 )
             })
             .collect::<Vec<_>>()
@@ -501,8 +518,14 @@ fn render_dashboard_html(
     .container {{ max-width: 1120px; margin: 0 auto; padding: 16px 20px 64px; }}
     .topbar {{ position:sticky; top:12px; z-index:20; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; background:var(--surface); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); border:1px solid var(--border); border-radius:14px; box-shadow:var(--shadow); margin-bottom:20px; }}
     .stack {{ display:flex; flex-direction:column; gap:18px; }}
+    .bento {{ display:grid; grid-template-columns:repeat(12, minmax(0, 1fr)); gap:18px; align-items:start; }}
+    .col-5 {{ grid-column:span 5; }}
+    .col-7 {{ grid-column:span 7; }}
+    @media (max-width: 920px) {{ .col-5, .col-7 {{ grid-column:span 12; }} }}
+    .avatar {{ width:34px; height:34px; border-radius:10px; background:linear-gradient(135deg, var(--accent), var(--accent-2)); color:#FFFFFF; font-weight:700; font-size:14px; display:flex; align-items:center; justify-content:center; }}
     .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }}
-    .kpi-card {{ background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:16px 18px; box-shadow:var(--shadow); }}
+    .kpi-card {{ background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:16px 18px; box-shadow:var(--shadow); position:relative; overflow:hidden; }}
+    .kpi-card::after {{ content:""; position:absolute; top:0; left:0; right:0; height:2px; background:linear-gradient(90deg, var(--accent), var(--accent-2)); opacity:0.55; }}
     .kpi-label {{ font-size:11.5px; color:var(--dim); font-weight:600; text-transform:uppercase; letter-spacing:0.04em; }}
     .kpi-val {{ font-size:24px; font-weight:800; letter-spacing:-0.02em; margin-top:4px; }}
     .card {{ background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:20px 22px; box-shadow:var(--shadow); }}
@@ -528,17 +551,21 @@ fn render_dashboard_html(
 <body>
   <div class="container">
     <header class="topbar">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <img src="/icon.png" alt="MCP Hub" width="34" height="34" style="border-radius:8px;border:1px solid var(--border);" />
+      <div style="display:flex;align-items:center;gap:11px;">
+        <img src="/icon.png" alt="MCP Hub" width="34" height="34" style="border-radius:9px;border:1px solid var(--border);" />
         <div>
-          <div style="font-weight:700;font-size:15px;">Personal MCP Dashboard</div>
-          <div style="font-size:11.5px;color:var(--muted);">{email_attr}</div>
+          <div style="font-weight:700;font-size:14.5px;letter-spacing:-0.01em;">Personal MCP Dashboard</div>
+          <div style="font-size:11.5px;color:var(--muted);">Rust Stateless Console</div>
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div style="display:inline-flex;align-items:center;gap:8px;padding:4px 10px 4px 4px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);">
+          <div class="avatar" style="width:26px;height:26px;border-radius:7px;font-size:12px;">{avatar_char}</div>
+          <span style="font-size:12px;font-weight:600;">{email_attr}</span>
+        </div>
         <button id="lang-toggle" type="button" class="btn btn-sm" onclick="toggleLang()">{SVG_GLOBE} <span id="lang-label">EN</span></button>
         <button id="theme-toggle" type="button" class="btn btn-sm" onclick="toggleTheme()"></button>
-        <a href="/" class="btn btn-sm" data-i18n-en="Public Home" data-i18n-id="Beranda Publik">Public Home</a>
+        <a href="/" class="btn btn-sm" data-i18n-en="Public Home" data-i18n-id="Beranda">Public Home</a>
         <a href="/dashboard/logout" class="btn btn-sm" data-i18n-en="Sign Out" data-i18n-id="Keluar">Sign Out</a>
       </div>
     </header>
@@ -567,101 +594,102 @@ fn render_dashboard_html(
         </div>
       </div>
 
-      <section class="card">
-        <h2 data-i18n-en="1. Quick Connect &amp; Personal Access Token" data-i18n-id="1. Quick Connect &amp; Personal Access Token">1. Quick Connect &amp; Personal Access Token</h2>
-        <p style="margin:0 0 12px;color:var(--muted);" data-i18n-en="Paste this MCP URL into your AI client. To unlock private tools (Telegram, n8n, or project blueprints), generate a token below and pass it in the Authorization: Bearer &lt;token&gt; header." data-i18n-id="Tempelkan URL MCP di bawah ini ke aplikasi AI Anda. Untuk membuka alat pribadi (Telegram, n8n, atau arsip blueprint), buat token di bawah lalu kirim melalui header Authorization: Bearer &lt;token&gt;.">
-          Paste this MCP URL into your AI client. To unlock private tools (Telegram, n8n, or project blueprints), generate a token below and pass it in the <span class="mono">Authorization: Bearer &lt;token&gt;</span> header.
-        </p>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;align-items:end;">
-          <div>
-            <label style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:4px;" data-i18n-en="Public / CLI MCP URL (Zero-Auth + Bearer Header)" data-i18n-id="URL MCP Publik / CLI (Zero-Auth + Header Bearer)">Public / CLI MCP URL (Zero-Auth + Bearer Header)</label>
-            <div style="display:flex;gap:8px;">
-              <input id="dash-mcp-url" class="input-mono accent" type="text" readonly value="{mcp_url_attr}" />
-              <button type="button" class="btn" onclick="copyById('dash-mcp-url', this)">{SVG_COPY} <span data-i18n-en="Copy" data-i18n-id="Salin">Copy</span></button>
+      <div class="bento">
+        <section class="card col-5">
+          <h2 data-i18n-en="Quick Connect &amp; Access Tokens" data-i18n-id="Koneksi Cepat &amp; Token Akses">Quick Connect &amp; Access Tokens</h2>
+          <p style="margin:0 0 14px;color:var(--muted);font-size:12.5px;" data-i18n-en="Use Public MCP for zero-auth tools, or OAuth / Bearer token for private integrations." data-i18n-id="Gunakan MCP Publik untuk tool terbuka, atau OAuth / token Bearer untuk integrasi pribadi.">
+            Use Public MCP for zero-auth tools, or OAuth / Bearer token for private integrations.
+          </p>
+
+          <div style="display:flex;flex-direction:column;gap:12px;margin-bottom:18px;">
+            <div>
+              <label style="display:block;font-size:11px;font-weight:600;color:var(--dim);margin-bottom:4px;text-transform:uppercase;letter-spacing:0.04em;" data-i18n-en="Public / CLI Endpoint" data-i18n-id="Endpoint Publik / CLI">Public / CLI Endpoint</label>
+              <div style="display:flex;gap:8px;">
+                <input id="dash-mcp-url" class="input-mono accent" type="text" readonly value="{mcp_url_attr}" />
+                <button type="button" class="btn" onclick="copyById('dash-mcp-url', this)">{SVG_COPY} <span data-i18n-en="Copy" data-i18n-id="Salin">Copy</span></button>
+              </div>
+            </div>
+            <div>
+              <label style="display:block;font-size:11px;font-weight:600;color:var(--dim);margin-bottom:4px;text-transform:uppercase;letter-spacing:0.04em;" data-i18n-en="Web AI OAuth Endpoint" data-i18n-id="Endpoint OAuth Web AI">Web AI OAuth Endpoint</label>
+              <div style="display:flex;gap:8px;">
+                <input id="dash-mcp-oauth-url" class="input-mono accent" type="text" readonly value="{mcp_oauth_url_attr}" />
+                <button type="button" class="btn" onclick="copyById('dash-mcp-oauth-url', this)">{SVG_COPY} <span data-i18n-en="Copy" data-i18n-id="Salin">Copy</span></button>
+              </div>
             </div>
           </div>
-          <div>
-            <label style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:4px;" data-i18n-en="Web AI OAuth URL (Gemini Connected Apps / Claude Web)" data-i18n-id="URL OAuth Web AI (Gemini Connected Apps / Claude Web)">Web AI OAuth URL (Gemini Connected Apps / Claude Web)</label>
-            <div style="display:flex;gap:8px;">
-              <input id="dash-mcp-oauth-url" class="input-mono accent" type="text" readonly value="{mcp_oauth_url_attr}" />
-              <button type="button" class="btn" onclick="copyById('dash-mcp-oauth-url', this)">{SVG_COPY} <span data-i18n-en="Copy" data-i18n-id="Salin">Copy</span></button>
+
+          <div style="border-top:1px solid var(--border);padding-top:16px;">
+            <form method="POST" action="/dashboard/tokens" style="display:flex;gap:8px;align-items:end;margin:0 0 14px;">
+              <div style="flex:1;">
+                <label for="tok-label" style="display:block;font-size:11px;font-weight:600;color:var(--dim);margin-bottom:4px;text-transform:uppercase;letter-spacing:0.04em;" data-i18n-en="New Personal Token" data-i18n-id="Buat Token Baru">New Personal Token</label>
+                <input id="tok-label" name="label" class="input-mono" type="text" required placeholder="e.g. work-laptop" />
+              </div>
+              <button type="submit" class="btn btn-primary" data-i18n-en="Generate" data-i18n-id="Buat">Generate</button>
+            </form>
+            <div style="overflow-x:auto;">
+              <table>
+                <thead><tr><th>Label</th><th>Prefix</th><th>Status</th><th>Created</th><th></th></tr></thead>
+                <tbody>{token_rows}</tbody>
+              </table>
             </div>
           </div>
-          <form method="POST" action="/dashboard/tokens" style="display:flex;gap:8px;align-items:end;margin:0;">
-            <div style="flex:1;">
-              <label for="tok-label" style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:4px;" data-i18n-en="Create New Token" data-i18n-id="Buat Token Baru">Create New Token</label>
-              <input id="tok-label" name="label" class="input-mono" type="text" required placeholder="Device label (e.g. work-laptop)" />
+        </section>
+
+        <section class="card col-7">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <h2 style="margin:0;" data-i18n-en="Encrypted Private Vault" data-i18n-id="Vault Integrasi Terenkripsi">Encrypted Private Vault</h2>
+            <span class="badge badge-ok">{SVG_SHIELD} <span data-i18n-en="AES-256-GCM" data-i18n-id="AES-256-GCM">AES-256-GCM</span></span>
+          </div>
+          <p style="margin:0 0 16px;color:var(--muted);font-size:12.5px;" data-i18n-en="Credentials are encrypted before storage and never returned in plaintext. Leave secret fields blank to keep existing values." data-i18n-id="Kredensial dienkripsi sebelum disimpan dan tidak pernah dikirim ulang secara terbuka. Kosongkan kolom rahasia jika tidak ingin mengubahnya.">
+            Credentials are encrypted before storage and never returned in plaintext. Leave secret fields blank to keep existing values.
+          </p>
+          <form id="vault-form" method="POST" action="/dashboard/config" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;">
+            <div>
+              <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
+                <label for="tg-token">Telegram Bot Token</label>
+                {tg_status}
+              </div>
+              <input id="tg-token" name="telegram_bot_token" class="input-mono" type="password" placeholder="{tg_placeholder}" />
             </div>
-            <button type="submit" class="btn btn-primary" data-i18n-en="Generate Token" data-i18n-id="Buat Token">Generate Token</button>
+            <div>
+              <label for="tg-chat" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">Telegram Chat ID</label>
+              <input id="tg-chat" name="telegram_chat_id" class="input-mono" type="text" value="{tg_chat_attr}" placeholder="987654321" />
+            </div>
+            <div>
+              <label for="n8n-url" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">n8n Webhook Base URL</label>
+              <input id="n8n-url" name="n8n_webhook_base_url" class="input-mono" type="url" value="{n8n_url_attr}" placeholder="https://n8n.yourdomain.com" />
+            </div>
+            <div>
+              <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
+                <label for="n8n-sec">n8n Webhook Secret</label>
+                {n8n_status}
+              </div>
+              <input id="n8n-sec" name="n8n_webhook_secret" class="input-mono" type="password" placeholder="{n8n_placeholder}" />
+            </div>
+            <div style="grid-column:1 / -1;">
+              <label for="mon-urls" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);" data-i18n-en="Monitored URLs (comma-separated)" data-i18n-id="Daftar URL Pemantauan (pisahkan dengan koma)">Monitored URLs (comma-separated)</label>
+              <input id="mon-urls" name="monitored_urls" class="input-mono" type="text" value="{mon_urls_attr}" placeholder="https://mysite.com, https://api.mysite.com" />
+            </div>
           </form>
-        </div>
-      </section>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="submit" form="vault-form" class="btn btn-primary" data-i18n-en="Save Settings" data-i18n-id="Simpan Konfigurasi">Save Settings</button>
+              <form method="POST" action="/dashboard/config/test-telegram" style="margin:0;">
+                <button type="submit" class="btn" data-i18n-en="Test Telegram" data-i18n-id="Test Telegram">Test Telegram</button>
+              </form>
+            </div>
+            <form method="POST" action="/dashboard/config/delete" style="margin:0;">
+              <button type="submit" class="btn" style="color:var(--err-text);border-color:var(--err-border);background:var(--err-bg);" data-i18n-en="Delete Vault" data-i18n-id="Hapus Vault">Delete Vault</button>
+            </form>
+          </div>
+        </section>
+      </div>
 
       <section class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <h2 style="margin:0;" data-i18n-en="2. Encrypted Private Integration Settings" data-i18n-id="2. Pengaturan Integrasi Privat Terenkripsi">2. Encrypted Private Integration Settings</h2>
-          <span class="badge badge-ok">{SVG_SHIELD} <span data-i18n-en="AES-256-GCM Encrypted" data-i18n-id="Terenkripsi AES-256-GCM">AES-256-GCM Encrypted</span></span>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+          <h2 style="margin:0;" data-i18n-en="Live Request &amp; Tool Telemetry" data-i18n-id="Telemetri Request &amp; Tool Live">Live Request &amp; Tool Telemetry</h2>
+          <span class="pill" data-i18n-en="Latest 25 events" data-i18n-id="25 aktivitas terbaru">Latest 25 events</span>
         </div>
-        <p style="margin:0 0 14px;color:var(--muted);" data-i18n-en="All credentials are encrypted with AES-256-GCM before storage and are never sent back in plaintext. Leave secret fields blank to keep existing values." data-i18n-id="Semua token di sini dienkripsi dengan AES-256-GCM sebelum disimpan dan tidak pernah dikirim ulang secara terbuka. Kosongkan kolom token jika tidak ingin mengubahnya.">
-          All credentials are encrypted with AES-256-GCM before storage and are never sent back in plaintext. Leave secret fields blank to keep existing values.
-        </p>
-        <form method="POST" action="/dashboard/config" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;">
-          <div>
-            <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
-              <label for="tg-token">Telegram Bot Token</label>
-              {tg_status}
-            </div>
-            <input id="tg-token" name="telegram_bot_token" class="input-mono" type="password" placeholder="{tg_placeholder}" />
-          </div>
-          <div>
-            <label for="tg-chat" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">Telegram Chat ID</label>
-            <input id="tg-chat" name="telegram_chat_id" class="input-mono" type="text" value="{tg_chat_attr}" placeholder="987654321" />
-          </div>
-          <div>
-            <label for="n8n-url" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">n8n Webhook Base URL</label>
-            <input id="n8n-url" name="n8n_webhook_base_url" class="input-mono" type="url" value="{n8n_url_attr}" placeholder="https://n8n.yourdomain.com" />
-          </div>
-          <div>
-            <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
-              <label for="n8n-sec">n8n Webhook Secret (Optional)</label>
-              {n8n_status}
-            </div>
-            <input id="n8n-sec" name="n8n_webhook_secret" class="input-mono" type="password" placeholder="{n8n_placeholder}" />
-          </div>
-          <div style="grid-column:1 / -1;">
-            <label for="mon-urls" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);" data-i18n-en="Monitored URLs (comma-separated)" data-i18n-id="Daftar URL Pemantauan Pribadi (pisahkan dengan koma)">Monitored URLs (comma-separated)</label>
-            <input id="mon-urls" name="monitored_urls" class="input-mono" type="text" value="{mon_urls_attr}" placeholder="https://mysite.com, https://api.mysite.com" />
-          </div>
-          <div style="grid-column:1 / -1;display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="submit" class="btn btn-primary" data-i18n-en="Save Settings" data-i18n-id="Simpan Konfigurasi">Save Settings</button>
-          </div>
-        </form>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
-          <form method="POST" action="/dashboard/config/test-telegram" style="margin:0;">
-            <button type="submit" class="btn" data-i18n-en="Test Telegram Connection" data-i18n-id="Test Koneksi Telegram">Test Telegram Connection</button>
-          </form>
-          <form method="POST" action="/dashboard/config/delete" style="margin:0;">
-            <button type="submit" class="btn" style="color:var(--err-text);" data-i18n-en="Delete Settings" data-i18n-id="Hapus Konfigurasi">Delete Settings</button>
-          </form>
-        </div>
-      </section>
-
-      <section class="card">
-        <h2 data-i18n-en="3. Active Tokens &amp; Recent Usage Logs" data-i18n-id="3. Daftar Token Aktif &amp; Log Penggunaan Terbaru">3. Active Tokens &amp; Recent Usage Logs</h2>
-        <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
-          <span class="pill">Total Requests: {total_req}</span>
-          <span class="pill">Public: {public_req}</span>
-          <span class="pill">Bearer Token: {bearer_req}</span>
-          <span class="pill">Rate Limited (429): {rl_req}</span>
-        </div>
-        <h3 style="font-size:13px;color:var(--muted);margin:0 0 8px;" data-i18n-en="Your Personal Tokens" data-i18n-id="Token Pribadi Anda">Your Personal Tokens</h3>
-        <div style="overflow-x:auto;margin-bottom:18px;">
-          <table>
-            <thead><tr><th>Label</th><th>Prefix</th><th>Status</th><th>Created</th><th></th></tr></thead>
-            <tbody>{token_rows}</tbody>
-          </table>
-        </div>
-        <h3 style="font-size:13px;color:var(--muted);margin:0 0 8px;" data-i18n-en="Recent Request Activity" data-i18n-id="Aktivitas Request Terbaru">Recent Request Activity</h3>
         <div style="overflow-x:auto;">
           <table>
             <thead><tr><th>Timestamp</th><th>Client</th><th>Method</th><th>Tool / Detail</th><th>Mode</th><th>Duration</th><th>Status</th></tr></thead>
