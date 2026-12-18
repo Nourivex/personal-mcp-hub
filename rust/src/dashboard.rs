@@ -95,42 +95,52 @@ const THEME_LANG_INIT_SCRIPT: &str = r#"<script>
 
 const SHARED_THEME_CSS: &str = r#"
   :root {
-    --bg: #F8FAFC;
-    --surface: #FFFFFF;
+    --bg: #F6F8FC;
+    --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56, 189, 248, 0.14), transparent);
+    --surface: rgba(255, 255, 255, 0.9);
+    --surface-solid: #FFFFFF;
     --surface-2: #F1F5F9;
-    --border: #E2E8F0;
+    --border: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.16);
     --text: #0F172A;
     --muted: #475569;
     --dim: #64748B;
     --accent: #0284C7;
+    --accent-2: #4F46E5;
     --primary-bg: #0F172A;
     --primary-text: #FFFFFF;
-    --ok-bg: #ECFDF5;
-    --ok-text: #047857;
-    --ok-border: #A7F3D0;
-    --err-bg: #FEF2F2;
-    --err-text: #B91C1C;
-    --err-border: #FECACA;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --ok-bg: rgba(16, 185, 129, 0.1);
+    --ok-text: #059669;
+    --ok-border: rgba(16, 185, 129, 0.28);
+    --err-bg: rgba(239, 68, 68, 0.1);
+    --err-text: #DC2626;
+    --err-border: rgba(239, 68, 68, 0.28);
+    --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.04);
+    --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
   html[data-theme="dark"] {
-    --bg: #09090B;
-    --surface: #111113;
-    --surface-2: #18181B;
-    --border: #27272A;
-    --text: #FAFAFA;
-    --muted: #A1A1AA;
-    --dim: #71717A;
+    --bg: #07090E;
+    --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56, 189, 248, 0.16), transparent);
+    --surface: rgba(17, 20, 28, 0.84);
+    --surface-solid: #11141C;
+    --surface-2: #181C27;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #F8FAFC;
+    --muted: #94A3B8;
+    --dim: #64748B;
     --accent: #38BDF8;
-    --primary-bg: #FAFAFA;
+    --accent-2: #818CF8;
+    --primary-bg: #F8FAFC;
     --primary-text: #09090B;
     --ok-bg: rgba(16, 185, 129, 0.12);
     --ok-text: #34D399;
-    --ok-border: rgba(16, 185, 129, 0.35);
+    --ok-border: rgba(16, 185, 129, 0.3);
     --err-bg: rgba(239, 68, 68, 0.12);
     --err-text: #F87171;
-    --err-border: rgba(239, 68, 68, 0.35);
+    --err-border: rgba(239, 68, 68, 0.3);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.35);
   }
 "#;
 
@@ -215,15 +225,16 @@ fn render_auth_page(
   <style>
     {SHARED_THEME_CSS}
     * {{ box-sizing: border-box; }}
-    body {{ margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 18px; }}
-    .box {{ background: var(--surface); border: 1px solid var(--border); border-radius: 16px; max-width: 440px; width: 100%; padding: 26px; }}
+    body {{ margin: 0; font-family: var(--sans); background-color: var(--bg); background-image: var(--bg-glow); background-attachment: fixed; color: var(--text); display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 18px; -webkit-font-smoothing: antialiased; }}
+    .box {{ background: var(--surface); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid var(--border); border-radius: 20px; max-width: 440px; width: 100%; padding: 28px; box-shadow: var(--shadow); }}
     label {{ display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }}
-    input {{ width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 13px; margin-bottom: 12px; }}
-    .btn {{ width: 100%; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--primary-bg); background: var(--primary-bg); color: var(--primary-text); font-size: 13.5px; font-weight: 600; cursor: pointer; }}
-    .btn-alt {{ width: 100%; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 13.5px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 10px; }}
-    .tabs {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 16px 0; background: var(--surface-2); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }}
-    .tab-btn {{ padding: 8px; border: none; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; }}
-    .tab-btn.active {{ background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }}
+    input {{ width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 13px; margin-bottom: 12px; outline: none; }}
+    input:focus {{ border-color: var(--accent); }}
+    .btn {{ width: 100%; padding: 10px 14px; border-radius: 10px; border: none; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #FFFFFF; font-size: 13.5px; font-weight: 600; cursor: pointer; }}
+    .btn-alt {{ width: 100%; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 13.5px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 10px; }}
+    .tabs {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 16px 0; background: var(--surface-2); padding: 4px; border-radius: 11px; border: 1px solid var(--border); }}
+    .tab-btn {{ padding: 8px; border: none; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; }}
+    .tab-btn.active {{ background: var(--surface-solid); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.08); }}
     .panel {{ display: none; }}
     .panel.active {{ display: block; }}
   </style>
@@ -486,26 +497,31 @@ fn render_dashboard_html(
   <style>
     {SHARED_THEME_CSS}
     * {{ box-sizing: border-box; }}
-    body {{ margin:0; background:var(--bg); color:var(--text); font-family: var(--sans); font-size:13.5px; }}
-    .container {{ max-width: 1120px; margin: 0 auto; padding: 20px 18px 56px; }}
-    .topbar {{ display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; background:var(--surface); border:1px solid var(--border); border-radius:12px; margin-bottom:18px; }}
-    .stack {{ display:flex; flex-direction:column; gap:16px; }}
-    .card {{ background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:18px 20px; }}
-    .card h2 {{ margin:0 0 10px; font-size:16px; }}
+    body {{ margin:0; background-color:var(--bg); background-image:var(--bg-glow); background-attachment:fixed; color:var(--text); font-family: var(--sans); font-size:13.5px; -webkit-font-smoothing:antialiased; }}
+    .container {{ max-width: 1120px; margin: 0 auto; padding: 16px 20px 64px; }}
+    .topbar {{ position:sticky; top:12px; z-index:20; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; background:var(--surface); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); border:1px solid var(--border); border-radius:14px; box-shadow:var(--shadow); margin-bottom:20px; }}
+    .stack {{ display:flex; flex-direction:column; gap:18px; }}
+    .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }}
+    .kpi-card {{ background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:16px 18px; box-shadow:var(--shadow); }}
+    .kpi-label {{ font-size:11.5px; color:var(--dim); font-weight:600; text-transform:uppercase; letter-spacing:0.04em; }}
+    .kpi-val {{ font-size:24px; font-weight:800; letter-spacing:-0.02em; margin-top:4px; }}
+    .card {{ background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:20px 22px; box-shadow:var(--shadow); }}
+    .card h2 {{ margin:0 0 10px; font-size:16px; letter-spacing:-0.015em; }}
     .mono {{ font-family: var(--mono); }}
     .accent {{ color: var(--accent); }}
-    .pill {{ display:inline-block; padding:2px 8px; border-radius:6px; border:1px solid var(--border); background:var(--surface-2); font-family:var(--mono); font-size:11px; color:var(--muted); }}
-    .badge {{ display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:6px; font-size:11px; font-weight:600; border:1px solid transparent; }}
+    .pill {{ display:inline-block; padding:3px 9px; border-radius:999px; border:1px solid var(--border); background:var(--surface-2); font-family:var(--mono); font-size:11px; color:var(--muted); }}
+    .badge {{ display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid transparent; }}
     .badge-ok {{ color:var(--ok-text); background:var(--ok-bg); border-color:var(--ok-border); }}
     .badge-err {{ color:var(--err-text); background:var(--err-bg); border-color:var(--err-border); }}
-    .btn {{ display:inline-flex; align-items:center; gap:6px; padding:8px 13px; border-radius:8px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); font-size:12.5px; font-weight:600; cursor:pointer; text-decoration:none; }}
-    .btn:hover {{ opacity:0.9; }}
-    .btn-primary {{ background:var(--primary-bg); color:var(--primary-text); border-color:var(--primary-bg); }}
+    .btn {{ display:inline-flex; align-items:center; gap:6px; padding:8px 13px; border-radius:9px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); font-size:12.5px; font-weight:600; cursor:pointer; text-decoration:none; transition:border-color .15s ease, transform .12s ease; }}
+    .btn:hover {{ border-color:var(--border-strong); transform:translateY(-1px); }}
+    .btn-primary {{ background:linear-gradient(135deg, var(--accent), var(--accent-2)); color:#FFFFFF; border-color:transparent; }}
     .btn-sm {{ padding:5px 10px; font-size:11.5px; }}
-    .input-mono {{ width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); font-family:var(--mono); font-size:12.5px; }}
+    .input-mono {{ width:100%; padding:9px 11px; border-radius:9px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); font-family:var(--mono); font-size:12.5px; outline:none; }}
+    .input-mono:focus {{ border-color:var(--accent); }}
     table {{ width:100%; border-collapse:collapse; font-size:12.5px; }}
-    th {{ text-align:left; font-size:11px; color:var(--dim); padding:7px 8px; border-bottom:1px solid var(--border); text-transform:uppercase; }}
-    td {{ padding:8px; border-bottom:1px solid var(--border); }}
+    th {{ text-align:left; font-size:10.5px; color:var(--dim); padding:8px; border-bottom:1px solid var(--border); text-transform:uppercase; letter-spacing:0.04em; }}
+    td {{ padding:9px 8px; border-bottom:1px solid var(--border); }}
     tr:last-child td {{ border-bottom:none; }}
   </style>
 </head>
@@ -532,6 +548,25 @@ fn render_dashboard_html(
     {err_box}
 
     <div class="stack">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label" data-i18n-en="Total Requests" data-i18n-id="Total Permintaan">Total Requests</div>
+          <div class="kpi-val">{total_req}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label" data-i18n-en="Public Access" data-i18n-id="Akses Publik">Public Access</div>
+          <div class="kpi-val accent">{public_req}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label" data-i18n-en="Bearer / OAuth" data-i18n-id="Token / OAuth">Bearer / OAuth</div>
+          <div class="kpi-val" style="color:var(--ok-text);">{bearer_req}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label" data-i18n-en="Rate Limited (429)" data-i18n-id="Dibatasi (429)">Rate Limited (429)</div>
+          <div class="kpi-val" style="color:var(--err-text);">{rl_req}</div>
+        </div>
+      </div>
+
       <section class="card">
         <h2 data-i18n-en="1. Quick Connect &amp; Personal Access Token" data-i18n-id="1. Quick Connect &amp; Personal Access Token">1. Quick Connect &amp; Personal Access Token</h2>
         <p style="margin:0 0 12px;color:var(--muted);" data-i18n-en="Paste this MCP URL into your AI client. To unlock private tools (Telegram, n8n, or project blueprints), generate a token below and pass it in the Authorization: Bearer &lt;token&gt; header." data-i18n-id="Tempelkan URL MCP di bawah ini ke aplikasi AI Anda. Untuk membuka alat pribadi (Telegram, n8n, atau arsip blueprint), buat token di bawah lalu kirim melalui header Authorization: Bearer &lt;token&gt;.">

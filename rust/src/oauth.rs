@@ -333,13 +333,13 @@ fn render_authorize_html(
   <title>Authorize Personal MCP Hub</title>
   <link rel="icon" type="image/png" href="/icon.png" />
   <style>
-    :root, [data-theme="light"] {{ --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #475569; --border: #cbd5e1; }}
-    [data-theme="dark"] {{ --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --border: #334155; }}
-    body {{ font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }}
+    :root, [data-theme="light"] {{ --bg: #F6F8FC; --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56,189,248,0.14), transparent); --card: rgba(255,255,255,0.92); --text: #0F172A; --muted: #475569; --border: rgba(15,23,42,0.1); --input-bg: #F1F5F9; }}
+    [data-theme="dark"] {{ --bg: #07090E; --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56,189,248,0.16), transparent); --card: rgba(17,20,28,0.88); --text: #F8FAFC; --muted: #94A3B8; --border: rgba(255,255,255,0.1); --input-bg: #181C27; }}
+    body {{ font-family: 'Inter', system-ui, -apple-system, sans-serif; background-color: var(--bg); background-image: var(--bg-glow); background-attachment: fixed; color: var(--text); display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; -webkit-font-smoothing: antialiased; }}
   </style>
 </head>
 <body>
-  <div style="background:var(--card);border:1px solid var(--border);border-radius:12px;max-width:440px;width:100%;padding:24px;box-shadow:0 10px 30px rgba(0,0,0,0.08);">
+  <div style="background:var(--card);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--border);border-radius:20px;max-width:440px;width:100%;padding:28px;box-shadow:0 12px 32px rgba(0,0,0,0.12);">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;">
       <div style="display:flex;align-items:center;gap:10px;">
         <img src="/icon.png" alt="MCP" width="28" height="28" style="border-radius:6px;" />
