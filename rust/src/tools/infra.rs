@@ -145,20 +145,45 @@ async fn check_single_target(client: &reqwest::Client, target_url: &str) -> Heal
     }
 }
 
+pub fn parse_targets_arg(args: &Value) -> Vec<String> {
+    if let Some(arr) = args.get("targets").and_then(|v| v.as_array()) {
+        return arr
+            .iter()
+            .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+            .collect();
+    }
+    if let Some(s) = args.get("targets").and_then(|v| v.as_str()) {
+        let trimmed = s.trim();
+        if trimmed.starts_with('[') {
+            if let Ok(arr) = serde_json::from_str::<Vec<String>>(trimmed) {
+                return arr
+                    .into_iter()
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| !u.is_empty())
+                    .collect();
+            }
+        }
+        return trimmed
+            .split(',')
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .collect();
+    }
+    if let Some(single) = args.get("url").and_then(|v| v.as_str()) {
+        let trimmed = single.trim();
+        if !trimmed.is_empty() {
+            return vec![trimmed.to_string()];
+        }
+    }
+    Vec::new()
+}
+
 pub async fn check_services_health(
     state: &AppState,
     user_id: Option<&str>,
     args: &Value,
 ) -> ToolCallResult {
-    let mut urls: Vec<String> = args
-        .get("targets")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut urls = parse_targets_arg(args);
 
     if urls.is_empty() && user_id.is_some() {
         if let Ok(Some(cfg)) =
@@ -419,40 +444,90 @@ pub async fn lookup_ip_info(state: &AppState, args: &Value) -> ToolCallResult {
         return ToolCallResult::text(cached);
     }
 
-    let url = format!("https://ipwho.is/{}", urlencoding::encode(ip));
-    let res = match state.http.get(&url).timeout(Duration::from_secs(10)).send().await {
-        Ok(r) => r,
-        Err(e) => return ToolCallResult::error(format!("Gagal query IP info: {e}")),
-    };
-    if !res.status().is_success() {
-        return ToolCallResult::error(format!("IPWhois HTTP {}", res.status().as_u16()));
-    }
-    let v: Value = match res.json().await {
-        Ok(j) => j,
-        Err(e) => return ToolCallResult::error(format!("Gagal parse IP JSON: {e}")),
-    };
-    if v.get("success").and_then(|b| b.as_bool()) == Some(false) {
-        let msg = v
-            .get("message")
-            .and_then(|m| m.as_str())
-            .unwrap_or("IP tidak valid");
-        return ToolCallResult::error(format!("IP lookup gagal: {msg}"));
+    let mut resolved: Option<Value> = None;
+
+    // 1. Primary: ipwho.is
+    let url1 = format!("https://ipwho.is/{}", urlencoding::encode(ip));
+    if let Ok(r) = state.http.get(&url1).timeout(Duration::from_secs(8)).send().await {
+        if r.status().is_success() {
+            if let Ok(v) = r.json::<Value>().await {
+                if v.get("success").and_then(|b| b.as_bool()) != Some(false) {
+                    resolved = Some(serde_json::json!({
+                        "provider": "ipwho.is",
+                        "ip": v.get("ip"),
+                        "type": v.get("type"),
+                        "country": v.get("country"),
+                        "country_code": v.get("country_code"),
+                        "region": v.get("region"),
+                        "city": v.get("city"),
+                        "isp": v.get("connection").and_then(|c| c.get("isp")),
+                        "org": v.get("connection").and_then(|c| c.get("org")),
+                        "asn": v.get("connection").and_then(|c| c.get("asn")),
+                        "timezone": v.get("timezone").and_then(|t| t.get("id")),
+                    }));
+                }
+            }
+        }
     }
 
-    let output = serde_json::to_string_pretty(&serde_json::json!({
-        "ip": v.get("ip"),
-        "type": v.get("type"),
-        "country": v.get("country"),
-        "country_code": v.get("country_code"),
-        "region": v.get("region"),
-        "city": v.get("city"),
-        "isp": v.get("connection").and_then(|c| c.get("isp")),
-        "org": v.get("connection").and_then(|c| c.get("org")),
-        "asn": v.get("connection").and_then(|c| c.get("asn")),
-        "timezone": v.get("timezone").and_then(|t| t.get("id")),
-    }))
-    .unwrap_or_else(|_| "{}".to_string());
+    // 2. Fallback: ipapi.co
+    if resolved.is_none() {
+        let url2 = format!("https://ipapi.co/{}/json/", urlencoding::encode(ip));
+        if let Ok(r) = state.http.get(&url2).timeout(Duration::from_secs(8)).send().await {
+            if r.status().is_success() {
+                if let Ok(v) = r.json::<Value>().await {
+                    if v.get("error").and_then(|b| b.as_bool()) != Some(true) {
+                        resolved = Some(serde_json::json!({
+                            "provider": "ipapi.co",
+                            "ip": v.get("ip"),
+                            "type": v.get("version"),
+                            "country": v.get("country_name"),
+                            "country_code": v.get("country_code"),
+                            "region": v.get("region"),
+                            "city": v.get("city"),
+                            "isp": v.get("org"),
+                            "org": v.get("org"),
+                            "asn": v.get("asn"),
+                            "timezone": v.get("timezone"),
+                        }));
+                    }
+                }
+            }
+        }
+    }
 
+    // 3. Fallback: ip-api.com
+    if resolved.is_none() {
+        let url3 = format!("http://ip-api.com/json/{}", urlencoding::encode(ip));
+        if let Ok(r) = state.http.get(&url3).timeout(Duration::from_secs(8)).send().await {
+            if r.status().is_success() {
+                if let Ok(v) = r.json::<Value>().await {
+                    if v.get("status").and_then(|s| s.as_str()) == Some("success") {
+                        resolved = Some(serde_json::json!({
+                            "provider": "ip-api.com",
+                            "ip": v.get("query"),
+                            "country": v.get("country"),
+                            "country_code": v.get("countryCode"),
+                            "region": v.get("regionName"),
+                            "city": v.get("city"),
+                            "isp": v.get("isp"),
+                            "org": v.get("org"),
+                            "asn": v.get("as"),
+                            "timezone": v.get("timezone"),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(final_val) = resolved else {
+        return ToolCallResult::error(format!(
+            "Gagal lookup IP '{ip}' dari ipwho.is, ipapi.co, dan ip-api.com (kemungkinan rate limit)."
+        ));
+    };
+
+    let output = serde_json::to_string_pretty(&final_val).unwrap_or_else(|_| "{}".to_string());
     state
         .cache
         .set(cache_key, output.clone(), Duration::from_secs(600));

@@ -613,6 +613,62 @@ pub async fn fetch_github_repo_info(
             format!("Repository '{owner}/{repo}' tidak ditemukan atau token GitHub Anda tidak memiliki akses.")
         });
     }
+    if res.status().as_u16() == 403 && github_token.is_none() {
+        // Fallback ke raw.githubusercontent.com + halaman github.com jika API kena rate-limit 403
+        let mut readme_fallback: Option<String> = None;
+        if include_readme {
+            for branch in ["main", "master"] {
+                let raw_url = format!(
+                    "https://raw.githubusercontent.com/{owner}/{repo}/{branch}/README.md"
+                );
+                if let Ok(r) = state.http.get(&raw_url).timeout(Duration::from_secs(8)).send().await {
+                    if r.status().is_success() {
+                        if let Ok(txt) = r.text().await {
+                            let clipped = if txt.chars().count() > 6000 {
+                                let head: String = txt.chars().take(6000).collect();
+                                format!("{head}\n\n...[truncated]")
+                            } else {
+                                txt
+                            };
+                            readme_fallback = Some(clipped);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let html_url = format!("https://github.com/{owner}/{repo}");
+        let mut description_fallback: Option<String> = None;
+        if let Ok(r) = state.http.get(&html_url).timeout(Duration::from_secs(8)).send().await {
+            if r.status().is_success() {
+                if let Ok(html) = r.text().await {
+                    if let Some(idx) = html.find("<meta name=\"description\" content=\"") {
+                        let rest = &html[idx + 36..];
+                        if let Some(end) = rest.find('"') {
+                            description_fallback = Some(rest[..end].to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if readme_fallback.is_some() || description_fallback.is_some() {
+            let output = serde_json::to_string_pretty(&serde_json::json!({
+                "full_name": format!("{owner}/{repo}"),
+                "private": false,
+                "authenticated_request": false,
+                "source": "github-raw-fallback (API rate-limited 403)",
+                "html_url": html_url,
+                "description": description_fallback,
+                "readme": readme_fallback,
+            }))
+            .unwrap_or_else(|_| "{}".to_string());
+            state
+                .cache
+                .set(cache_key, output.clone(), Duration::from_secs(600));
+            return ToolCallResult::text(output);
+        }
+    }
+
     if !res.status().is_success() {
         return ToolCallResult::error(format!("GitHub API HTTP {}", res.status().as_u16()));
     }

@@ -1147,3 +1147,25 @@ async fn test_persistent_usage_stats_on_public_homepage() {
     assert!(html.contains("3 Total Requests"));
     assert!(html.contains("2 Unique Users"));
 }
+
+#[test]
+fn test_parse_targets_arg_variants() {
+    use personal_mcp_hub::tools::infra::parse_targets_arg;
+
+    assert_eq!(
+        parse_targets_arg(&json!({ "targets": ["https://a.com", "https://b.com"] })),
+        vec!["https://a.com", "https://b.com"]
+    );
+    assert_eq!(
+        parse_targets_arg(&json!({ "targets": "[\"https://a.com\",\"https://b.com\"]" })),
+        vec!["https://a.com", "https://b.com"]
+    );
+    assert_eq!(
+        parse_targets_arg(&json!({ "targets": "https://a.com, https://b.com" })),
+        vec!["https://a.com", "https://b.com"]
+    );
+    assert_eq!(
+        parse_targets_arg(&json!({ "url": "https://a.com" })),
+        vec!["https://a.com"]
+    );
+}
