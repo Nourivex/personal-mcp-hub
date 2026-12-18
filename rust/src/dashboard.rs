@@ -834,7 +834,7 @@ async fn dashboard_google_oauth_start(
     );
 
     let auth_url = format!(
-        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&state={}&nonce={}&prompt=select_account",
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&state={}&nonce={}",
         urlencoding::encode(&state.env.google_oauth_client_id),
         urlencoding::encode(&state.env.google_oauth_redirect_uri),
         urlencoding::encode("openid email profile"),

@@ -662,3 +662,84 @@ pub fn render_public_home_page(state: &AppState) -> String {
         tool_count = MCP_TOOL_CATALOG.len(),
     )
 }
+
+pub fn render_legal_page(state: &AppState, is_privacy: bool) -> String {
+    let base_url = escape_html_attr(&state.env.public_base_url);
+    let title = if is_privacy {
+        "Privacy Policy — Personal MCP Hub"
+    } else {
+        "Terms of Service — Personal MCP Hub"
+    };
+    let heading = if is_privacy {
+        "Privacy Policy"
+    } else {
+        "Terms of Service"
+    };
+    let body_html = if is_privacy {
+        r#"
+        <p><strong>Personal MCP Hub</strong> respects your privacy and minimizes data collection to what is strictly necessary to operate the MCP gateway.</p>
+        <h3>1. Authentication Data</h3>
+        <p>When you sign in via Google OAuth or email, we only store your email address to identify your dashboard session, Personal Access Tokens, and encrypted integration vault.</p>
+        <h3>2. Encrypted Integration Vault</h3>
+        <p>Optional credentials you save in <code>/dashboard</code> (such as Telegram Bot Token, n8n Webhook URL/Secret, GitHub Token, or Monitored URLs) are encrypted using <strong>AES-256-GCM</strong> before storage and are never returned in plaintext.</p>
+        <h3>3. Telemetry &amp; Rate Limiting</h3>
+        <p>Public MCP requests are rate-limited by IP using a one-way SHA-256 hash prefix in memory. Recent tool call telemetry in the dashboard is kept in memory only.</p>
+        <h3>4. Contact</h3>
+        <p>For data deletion or questions, you can delete your vault directly from <code>/dashboard</code> or contact the owner at <code>admin@mcp.nour.web.id</code>.</p>
+        "#
+    } else {
+        r#"
+        <p>By accessing <strong>Personal MCP Hub</strong>, you agree to use the public and authenticated MCP tools responsibly.</p>
+        <h3>1. Acceptable Use</h3>
+        <p>Public tools are provided free of charge subject to per-IP rate limits. Automated abuse, scraping attacks, or attempts to bypass rate limits may result in temporary IP throttling.</p>
+        <h3>2. Private Integrations</h3>
+        <p>You are responsible for the tokens and webhooks you configure inside your encrypted vault in <code>/dashboard</code>. You may revoke Personal Access Tokens or delete your vault at any time.</p>
+        <h3>3. Availability</h3>
+        <p>The service is provided on an "as-is" basis without uptime guarantees.</p>
+        "#
+    };
+
+    format!(
+        r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{title}</title>
+  <link rel="icon" href="/favicon.ico" />
+  <script>
+    (function () {{
+      var t = localStorage.getItem('mcp-theme') || 'light';
+      document.documentElement.setAttribute('data-theme', t);
+    }})();
+  </script>
+  <style>
+    :root {{ --bg:#F6F8FC; --card:#FFFFFF; --text:#0F172A; --muted:#475569; --border:rgba(15,23,42,0.1); --accent:#0284C7; }}
+    html[data-theme="dark"] {{ --bg:#07090E; --card:#11141C; --text:#F8FAFC; --muted:#94A3B8; --border:rgba(255,255,255,0.1); --accent:#38BDF8; }}
+    body {{ margin:0; font-family:'Inter',system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); line-height:1.65; padding:32px 18px; }}
+    .wrap {{ max-width:740px; margin:0 auto; background:var(--card); border:1px solid var(--border); border-radius:18px; padding:28px 32px; }}
+    h1 {{ margin:0 0 6px; font-size:24px; }}
+    h3 {{ margin:20px 0 6px; font-size:15px; }}
+    p {{ margin:0 0 12px; color:var(--muted); font-size:14px; }}
+    code {{ font-family:ui-monospace,monospace; font-size:12.5px; color:var(--accent); }}
+    a {{ color:var(--accent); text-decoration:none; font-weight:600; font-size:13px; }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px;padding-bottom:14px;border-bottom:1px solid var(--border);">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <img src="/icon.png" alt="MCP Hub" width="32" height="32" style="border-radius:8px;" />
+        <div>
+          <h1>{heading}</h1>
+          <div style="font-size:12px;color:var(--muted);">{base_url}</div>
+        </div>
+      </div>
+      <a href="/">&larr; Back to Home</a>
+    </div>
+    {body_html}
+  </div>
+</body>
+</html>"##
+    )
+}

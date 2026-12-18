@@ -18,7 +18,7 @@ use crate::mcp::transport::{
     handle_sse_message,
 };
 use crate::oauth::{oauth_routes, resolve_bearer_auth_context, timing_safe_equal_str};
-use crate::public_page::render_public_home_page;
+use crate::public_page::{render_legal_page, render_public_home_page};
 use crate::services::public_catalog::{UsageLogEntry, detect_client_label};
 use crate::services::rate_limit::{extract_client_ip, hash_ip};
 use crate::services::telegram_bot::{TelegramUpdatePayload, handle_telegram_webhook_update};
@@ -26,6 +26,14 @@ use crate::state::AppState;
 
 async fn home_handler(State(state): State<Arc<AppState>>) -> Response {
     Html(render_public_home_page(&state)).into_response()
+}
+
+async fn privacy_handler(State(state): State<Arc<AppState>>) -> Response {
+    Html(render_legal_page(&state, true)).into_response()
+}
+
+async fn terms_handler(State(state): State<Arc<AppState>>) -> Response {
+    Html(render_legal_page(&state, false)).into_response()
 }
 
 async fn health_handler() -> Response {
@@ -304,6 +312,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
     Router::new()
         .route("/", get(home_handler))
+        .route("/privacy", get(privacy_handler))
+        .route("/terms", get(terms_handler))
         .route("/health", get(health_handler))
         .route("/icon.png", get(icon_png))
         .route("/icon.svg", get(icon_svg))
