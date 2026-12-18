@@ -668,39 +668,39 @@ fn render_dashboard_html(
           <p style="margin:0 0 16px;color:var(--muted);font-size:12.5px;" data-i18n-en="Credentials are encrypted before storage and never returned in plaintext. Leave secret fields blank to keep existing values." data-i18n-id="Kredensial dienkripsi sebelum disimpan dan tidak pernah dikirim ulang secara terbuka. Kosongkan kolom rahasia jika tidak ingin mengubahnya.">
             Credentials are encrypted before storage and never returned in plaintext. Leave secret fields blank to keep existing values.
           </p>
-          <form id="vault-form" method="POST" action="/dashboard/config" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;">
+          <form id="vault-form" method="POST" action="/dashboard/config" autocomplete="off" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;">
             <div>
               <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
                 <label for="tg-token">Telegram Bot Token</label>
                 {tg_status}
               </div>
-              <input id="tg-token" name="telegram_bot_token" class="input-mono" type="password" placeholder="{tg_placeholder}" />
+              <input id="tg-token" name="telegram_bot_token" class="input-mono" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="{tg_placeholder}" />
             </div>
             <div>
               <label for="tg-chat" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">Telegram Chat ID</label>
-              <input id="tg-chat" name="telegram_chat_id" class="input-mono" type="text" value="{tg_chat_attr}" placeholder="987654321" />
+              <input id="tg-chat" name="telegram_chat_id" class="input-mono" type="text" autocomplete="off" data-lpignore="true" value="{tg_chat_attr}" placeholder="987654321" />
             </div>
             <div>
               <label for="n8n-url" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">n8n Webhook Base URL</label>
-              <input id="n8n-url" name="n8n_webhook_base_url" class="input-mono" type="url" value="{n8n_url_attr}" placeholder="https://n8n.yourdomain.com" />
+              <input id="n8n-url" name="n8n_webhook_base_url" class="input-mono" type="url" autocomplete="off" value="{n8n_url_attr}" placeholder="https://n8n.yourdomain.com" />
             </div>
             <div>
               <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
                 <label for="n8n-sec">n8n Webhook Secret</label>
                 {n8n_status}
               </div>
-              <input id="n8n-sec" name="n8n_webhook_secret" class="input-mono" type="password" placeholder="{n8n_placeholder}" />
+              <input id="n8n-sec" name="n8n_webhook_secret" class="input-mono" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="{n8n_placeholder}" />
             </div>
             <div style="grid-column:1 / -1;">
               <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
                 <label for="gh-tok">GitHub Personal Token (Private Repos)</label>
                 {gh_status}
               </div>
-              <input id="gh-tok" name="github_token" class="input-mono" type="password" placeholder="{gh_placeholder}" />
+              <input id="gh-tok" name="github_token" class="input-mono" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="{gh_placeholder}" />
             </div>
             <div style="grid-column:1 / -1;">
               <label for="mon-urls" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);" data-i18n-en="Monitored URLs (comma-separated)" data-i18n-id="Daftar URL Pemantauan (pisahkan dengan koma)">Monitored URLs (comma-separated)</label>
-              <input id="mon-urls" name="monitored_urls" class="input-mono" type="text" value="{mon_urls_attr}" placeholder="https://mysite.com, https://api.mysite.com" />
+              <input id="mon-urls" name="monitored_urls" class="input-mono" type="text" autocomplete="off" value="{mon_urls_attr}" placeholder="https://mysite.com, https://api.mysite.com" />
             </div>
           </form>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">

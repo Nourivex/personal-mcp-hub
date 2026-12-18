@@ -323,12 +323,20 @@ pub async fn generate_qr_code(
                     escape_html(data),
                     escape_html(&qr_url)
                 );
+                // Unduh PNG QR di server lalu upload multipart ke Telegram agar lebih reliable
+                let qr_b64 = match state.http.get(&qr_url).timeout(Duration::from_secs(10)).send().await {
+                    Ok(r) if r.status().is_success() => r.bytes().await.ok().map(|b| {
+                        use base64::{Engine as _, engine::general_purpose::STANDARD};
+                        format!("data:image/png;base64,{}", STANDARD.encode(&b))
+                    }),
+                    _ => None,
+                };
                 match send_telegram_photo(
                     &state.http,
                     &state.env,
                     SendTelegramPhotoOptions {
-                        photo_url: Some(&qr_url),
-                        base64_data: None,
+                        photo_url: if qr_b64.is_none() { Some(&qr_url) } else { None },
+                        base64_data: qr_b64.as_deref(),
                         caption: Some(&caption),
                         disable_notification: false,
                         chat_id: Some(chat_id),
