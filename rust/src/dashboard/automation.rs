@@ -1,4 +1,4 @@
-//! Dashboard cards and routes for the n8n API and the AI provider.
+//! Dashboard tiles and routes for the n8n API and the AI provider.
 
 use std::sync::Arc;
 
@@ -12,11 +12,11 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 
+use super::ui::{Status, Tile, field, form, secret, text};
 use super::{
-    CONFIG_NOTICE_COOKIE, NO_VAULT, build_cookie, dashboard_session, parse_form_or_json,
+    CONFIG_NOTICE_COOKIE, NO_VAULT, build_cookie, dashboard_session, icons, parse_form_or_json,
     server_error, unauthorized,
 };
-use crate::oauth::escape_html_attr;
 use crate::principal::Principal;
 use crate::services::automation_config::{
     AiForm, N8nForm, apply_ai, apply_n8n, disconnect_ai, disconnect_n8n, test_ai, test_n8n,
@@ -180,118 +180,126 @@ async fn handle(
     (jar, Redirect::to("/dashboard")).into_response()
 }
 
-fn saved_badge(masked: &str) -> String {
-    if masked.is_empty() {
-        r#"<span style="color:var(--dim);" data-i18n-en="Not set" data-i18n-id="Belum diisi">Not set</span>"#.to_string()
-    } else {
-        format!(
-            r#"<span class="mono" style="color:var(--ok-text);">Saved ({})</span>"#,
-            escape_html_attr(masked)
-        )
-    }
+pub(super) fn tiles(view: &MaskedUserIntegrationView) -> [Tile; 2] {
+    [n8n(view), ai(view)]
 }
 
-fn label(target: &str, en: &str, id: &str) -> String {
-    format!(
-        r#"<label for="{target}" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);" data-i18n-en="{en}" data-i18n-id="{id}">{en}</label>"#
-    )
-}
-
-fn input(id: &str, name: &str, kind: &str, value: &str, placeholder: &str) -> String {
-    let autocomplete = if kind == "password" {
-        "new-password"
-    } else {
-        "off"
-    };
-    format!(
-        r#"<input id="{id}" name="{name}" class="input-mono" type="{kind}" autocomplete="{autocomplete}" data-lpignore="true" data-1p-ignore="true" value="{}" placeholder="{placeholder}" />"#,
-        escape_html_attr(value)
-    )
-}
-
-fn buttons(name: &str) -> String {
-    format!(
-        r#"<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
-  <div style="display:flex;gap:8px;flex-wrap:wrap;">
-    <button type="submit" form="{name}-form" class="btn btn-primary" data-i18n-en="Save" data-i18n-id="Simpan">Save</button>
-    <form method="POST" action="/dashboard/integrations/{name}/test" style="margin:0;"><button type="submit" class="btn" data-i18n-en="Test Connection" data-i18n-id="Tes Koneksi">Test Connection</button></form>
-  </div>
-  <form method="POST" action="/dashboard/integrations/{name}/disconnect" style="margin:0;"><button type="submit" class="btn" style="color:var(--err-text);border-color:var(--err-border);background:var(--err-bg);" data-i18n-en="Disconnect" data-i18n-id="Putuskan">Disconnect</button></form>
-</div>"#
-    )
-}
-
-fn card(name: &str, title: (&str, &str), badge: &str, intro: (&str, &str), fields: &str) -> String {
-    format!(
-        r#"<section class="card" data-integration="{name}" style="min-width:0;">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-    <h2 style="margin:0;" data-i18n-en="{}" data-i18n-id="{}">{}</h2>
-    {badge}
-  </div>
-  <p style="margin:8px 0 14px;color:var(--muted);font-size:12.5px;" data-i18n-en="{}" data-i18n-id="{}">{}</p>
-  <form id="{name}-form" method="POST" action="/dashboard/integrations/{name}" autocomplete="off" style="display:flex;flex-direction:column;gap:10px;">{fields}</form>
-  {}
-</section>"#,
-        title.0,
-        title.1,
-        title.0,
-        intro.0,
-        intro.1,
-        intro.0,
-        buttons(name)
-    )
-}
-
-pub(super) fn cards(view: &MaskedUserIntegrationView) -> String {
+fn n8n(view: &MaskedUserIntegrationView) -> Tile {
     let auto = &view.automation;
-    let keep = |masked: &str, empty: &'static str| {
-        if masked.is_empty() {
-            empty
-        } else {
-            "•••••••• (leave blank to keep)"
-        }
+    let has_key = !auto.n8n_api_key_masked.is_empty();
+    let has_url = !view.n8n_webhook_base_url.is_empty();
+    let url = |id: &str, name: &str| {
+        field(
+            id,
+            name,
+            "url",
+            ("Instance URL (https)", "URL instance (https)"),
+            &view.n8n_webhook_base_url,
+            "https://n8n.yourdomain.com",
+        )
     };
 
-    let mut n8n_fields = format!(
-        "<div>{}{}</div><div>{}{}</div>",
-        label(
-            "n8n-api-url",
-            "Instance URL (https)",
-            "URL Instance (https)"
-        ),
-        input(
-            "n8n-api-url",
-            "n8n_url",
-            "url",
-            &view.n8n_webhook_base_url,
-            "https://n8n.yourdomain.com"
-        ),
-        label("n8n-api-key", "n8n API Key", "API Key n8n"),
-        input(
+    let mut api = url("n8n-api-url", "n8n_url")
+        + &secret(
             "n8n-api-key",
             "n8n_api_key",
-            "password",
-            "",
-            keep(&auto.n8n_api_key_masked, "n8n Settings, API")
-        ),
-    );
-    if !auto.n8n_api_key_masked.is_empty() && !auto.n8n_api_ready {
-        n8n_fields.push_str(r#"<p style="margin:0;font-size:12px;color:var(--err-text);" data-i18n-en="The instance URL changed. Enter the API key again." data-i18n-id="URL instance berubah. Masukkan ulang API key.">The instance URL changed. Enter the API key again.</p>"#);
+            ("API key", "API key"),
+            &auto.n8n_api_key_masked,
+            "n8n Settings, n8n API",
+        );
+    if has_key && !auto.n8n_api_ready {
+        api.push_str(&text(
+            "p",
+            r#"class="warnline""#,
+            (
+                "The instance URL changed. Enter the API key again.",
+                "URL instance berubah. Masukkan ulang API key.",
+            ),
+        ));
     }
 
+    // Both features share one URL. With an API key it is edited above, next to that key.
+    let mut hook = if has_key {
+        String::new()
+    } else {
+        url("n8n-hook-url", "n8n_webhook_base_url")
+    };
+    hook.push_str(
+        &secret(
+            "n8n-hook-secret",
+            "n8n_webhook_secret",
+            ("Webhook secret (optional)", "Secret webhook (opsional)"),
+            &view.n8n_webhook_secret_masked,
+            "",
+        )
+        .replace(" required />", " />"),
+    );
+
+    Tile {
+        key: "n8n",
+        icon: icons::N8N,
+        title: ("n8n", "n8n"),
+        about: (
+            "Build and manage your workflows.",
+            "Buat dan kelola workflow Anda.",
+        ),
+        intro: (
+            "Your AI client can edit workflows on your own n8n. Changes are saved as drafts until you publish them.",
+            "Klien AI bisa mengubah workflow di n8n milik Anda. Perubahan disimpan sebagai draft sampai Anda menerbitkannya.",
+        ),
+        status: if auto.n8n_api_ready {
+            Status::On
+        } else if has_key {
+            Status::Attention(("Enter the key again", "Isi ulang key"))
+        } else if has_url {
+            Status::Attention(("Webhook only", "Hanya webhook"))
+        } else {
+            Status::Off
+        },
+        body: format!(
+            r#"{}<details class="fold">{}{}</details><details class="fold">{}{}</details>"#,
+            form(
+                "/dashboard/integrations/n8n",
+                &api,
+                auto.n8n_api_ready
+                    .then_some("/dashboard/integrations/n8n/test"),
+                has_key.then_some("/dashboard/integrations/n8n/disconnect"),
+            ),
+            text("summary", "", ("Webhook trigger", "Pemicu webhook")),
+            form("/dashboard/config", &hook, None, None),
+            text(
+                "summary",
+                "",
+                ("Required API scopes", "Scope API yang diperlukan")
+            ),
+            text(
+                "p",
+                r#"class="muted""#,
+                (
+                    "Workflow: list, read, create, update, activate, deactivate. Execution: list, read, retry.",
+                    "Workflow: list, read, create, update, activate, deactivate. Execution: list, read, retry.",
+                ),
+            ),
+        ),
+    }
+}
+
+fn ai(view: &MaskedUserIntegrationView) -> Tile {
+    let auto = &view.automation;
+    let connected = !auto.ai_api_key_masked.is_empty();
     let options: String = [
         ("gemini", "Google Gemini"),
         ("openai", "OpenAI"),
         ("custom", "Custom (OpenAI compatible)"),
     ]
     .iter()
-    .map(|(value, text)| {
+    .map(|(value, name)| {
         let selected = if auto.ai_provider == *value {
             " selected"
         } else {
             ""
         };
-        format!(r#"<option value="{value}"{selected}>{text}</option>"#)
+        format!(r#"<option value="{value}"{selected}>{name}</option>"#)
     })
     .collect();
     let custom_base = if auto.ai_provider == "custom" {
@@ -299,54 +307,51 @@ pub(super) fn cards(view: &MaskedUserIntegrationView) -> String {
     } else {
         ""
     };
-    let ai_fields = format!(
-        r#"<div>{}<select id="ai-provider" name="provider" class="input-mono">{options}</select></div><div>{}{}</div><div>{}{}</div><div>{}{}</div>"#,
-        label("ai-provider", "Provider", "Penyedia"),
-        label(
-            "ai-base",
-            "Base URL (custom only)",
-            "Base URL (khusus custom)"
-        ),
-        input(
+    let fields = format!(
+        r#"<div class="field">{}<select id="ai-provider" name="provider" class="input">{options}</select></div>{}{}{}"#,
+        text("label", r#"for="ai-provider""#, ("Provider", "Penyedia")),
+        field(
             "ai-base",
             "base_url",
             "url",
+            ("Base URL", "Base URL"),
             custom_base,
-            "https://api.example.com/v1/"
+            "https://api.example.com/v1/",
         ),
-        label("ai-key", "API Key", "API Key"),
-        input(
+        secret(
             "ai-key",
             "api_key",
-            "password",
+            ("API key", "API key"),
+            &auto.ai_api_key_masked,
             "",
-            keep(&auto.ai_api_key_masked, "API key")
         ),
-        label("ai-model", "Model name", "Nama model"),
-        input("ai-model", "model", "text", &auto.ai_model, "model id"),
+        field(
+            "ai-model",
+            "model",
+            "text",
+            ("Model name", "Nama model"),
+            &auto.ai_model,
+            "model id",
+        ),
     );
-
-    format!(
-        r#"<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:18px;align-items:start;">{}{}</div>"#,
-        card(
-            "n8n",
-            ("n8n API", "n8n API"),
-            &saved_badge(&auto.n8n_api_key_masked),
-            (
-                "Let your AI client build and manage workflows on your own n8n. Changes are saved as drafts. Minimum scopes: workflow list, read, create, update, activate, deactivate; execution list, read, retry.",
-                "Biarkan klien AI membuat dan mengelola workflow di n8n milik Anda. Perubahan disimpan sebagai draft. Scope minimum: workflow list, read, create, update, activate, deactivate; execution list, read, retry.",
-            ),
-            &n8n_fields,
+    Tile {
+        key: "ai",
+        icon: icons::AI,
+        title: ("AI provider", "Penyedia AI"),
+        about: (
+            "Gemini, OpenAI or any compatible API.",
+            "Gemini, OpenAI, atau API lain yang kompatibel.",
         ),
-        card(
-            "ai",
-            ("AI Provider", "Penyedia AI"),
-            &saved_badge(&auto.ai_api_key_masked),
-            (
-                "The content of AI tool requests (prompts, page text, images) is sent to the provider you choose, billed to your own key. Changing provider or base URL needs the key again. Test Connection sends one tiny request.",
-                "Isi permintaan tool AI (prompt, teks halaman, gambar) dikirim ke penyedia yang Anda pilih, ditagih ke key Anda. Mengganti penyedia atau base URL mewajibkan key diisi ulang. Tes Koneksi mengirim satu permintaan kecil.",
-            ),
-            &ai_fields,
+        intro: (
+            "Prompts, page text and images from AI tools are sent to the provider you choose and billed to your key. Changing provider needs the key again.",
+            "Prompt, teks halaman, dan gambar dari tool AI dikirim ke penyedia pilihan Anda dan ditagih ke key Anda. Ganti penyedia berarti mengisi key lagi.",
         ),
-    )
+        status: Status::from_connected(connected),
+        body: form(
+            "/dashboard/integrations/ai",
+            &fields,
+            connected.then_some("/dashboard/integrations/ai/test"),
+            connected.then_some("/dashboard/integrations/ai/disconnect"),
+        ),
+    }
 }

@@ -1,4 +1,4 @@
-//! Zotero card on `/dashboard` and its save, test and disconnect actions.
+//! Zotero tile on `/dashboard` and its save, test and disconnect actions.
 
 use std::sync::Arc;
 
@@ -14,8 +14,9 @@ use axum_extra::extract::cookie::CookieJar;
 use serde::Serialize;
 
 use super::zotero::{ZoteroLink, inspect_key};
+use crate::dashboard::icons::ZOTERO;
+use crate::dashboard::ui::{Status, Tile, form, secret, text};
 use crate::dashboard::{CONFIG_NOTICE_COOKIE, build_cookie, dashboard_session, parse_form_or_json};
-use crate::oauth::escape_html_attr;
 use crate::principal::Principal;
 use crate::services::vault::{UserIntegrationConfig, load_vault, mask_secret, save_vault};
 use crate::state::AppState;
@@ -40,90 +41,49 @@ impl ZoteroView {
     }
 }
 
-fn bilingual(tag: &str, attrs: &str, en: &str, id: &str) -> String {
-    format!(r#"<{tag} {attrs} data-i18n-en="{en}" data-i18n-id="{id}">{en}</{tag}>"#)
-}
-
-pub(crate) fn zotero_card(view: &ZoteroView) -> String {
-    let status = if view.connected {
-        let (en, id) = if view.can_write {
-            ("Read and write", "Baca dan tulis")
+pub(crate) fn tile(view: &ZoteroView) -> Tile {
+    let on = view.connected;
+    let mut body = form(
+        "/dashboard/zotero",
+        &secret(
+            "zotero-key",
+            "zotero_api_key",
+            ("API key", "API key"),
+            &view.key_masked,
+            "",
+        ),
+        on.then_some("/dashboard/zotero/test"),
+        on.then_some("/dashboard/zotero/disconnect"),
+    );
+    if on {
+        let access = if view.can_write {
+            (
+                "This key can read and write.",
+                "Key ini bisa membaca dan menulis.",
+            )
         } else {
-            ("Read only", "Hanya baca")
+            (
+                "This key is read only, so items cannot be added.",
+                "Key ini hanya bisa membaca, jadi item tidak bisa ditambahkan.",
+            )
         };
-        format!(
-            r#"<span class="mono" style="color:var(--ok-text);">{} | ID {}</span> {}"#,
-            escape_html_attr(&view.key_masked),
-            view.user_id,
-            bilingual("span", r#"class="badge badge-ok""#, en, id),
-        )
-    } else {
-        bilingual(
-            "span",
-            r#"style="color:var(--dim);""#,
-            "Not connected",
-            "Belum terhubung",
-        )
-    };
-    let actions = if view.connected {
-        let test = bilingual(
-            "button",
-            r#"type="submit" class="btn""#,
-            "Test Connection",
-            "Tes Koneksi",
-        );
-        let disconnect = bilingual(
-            "button",
-            r#"type="submit" class="btn" style="color:var(--err-text);border-color:var(--err-border);background:var(--err-bg);""#,
-            "Disconnect",
-            "Putuskan",
-        );
-        format!(
-            r#"<form method="POST" action="/dashboard/zotero/test" style="margin:0;">{test}</form>
-          <form method="POST" action="/dashboard/zotero/disconnect" style="margin:0;">{disconnect}</form>"#
-        )
-    } else {
-        String::new()
-    };
-    let title = bilingual(
-        "h2",
-        r#"style="margin:0;""#,
-        "Zotero Library",
-        "Library Zotero",
-    );
-    let intro = bilingual(
-        "p",
-        r#"style="margin:8px 0 12px;color:var(--muted);font-size:12.5px;""#,
-        "Create a private key at zotero.org/settings/keys. A read-only key is enough for search and citations. Write access is only needed to add items and notes.",
-        "Buat key pribadi di zotero.org/settings/keys. Key baca saja cukup untuk mencari dan sitasi. Izin tulis hanya perlu untuk menambah item dan catatan.",
-    );
-    let save = bilingual(
-        "button",
-        r#"type="submit" class="btn btn-primary" style="white-space:nowrap;""#,
-        "Save Key",
-        "Simpan Key",
-    );
-    let placeholder = if view.connected {
-        "•••••••• (leave blank to keep)"
-    } else {
-        "Zotero API key"
-    };
-    format!(
-        r#"<section class="card" id="zotero-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          {title}
-          <div style="font-size:12px;">{status}</div>
-        </div>
-        {intro}
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <form method="POST" action="/dashboard/zotero" autocomplete="off" style="display:flex;gap:8px;flex:1 1 260px;margin:0;">
-            <input name="zotero_api_key" aria-label="Zotero API key" class="input-mono" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="{placeholder}" style="min-width:0;" />
-            {save}
-          </form>
-          {actions}
-        </div>
-      </section>"#
-    )
+        body = text("p", r#"class="dlg-intro""#, access) + &body;
+    }
+    Tile {
+        key: "zotero",
+        icon: ZOTERO,
+        title: ("Zotero", "Zotero"),
+        about: (
+            "Search references and build citations.",
+            "Cari referensi dan buat sitasi.",
+        ),
+        intro: (
+            "Create a private key at zotero.org/settings/keys. Write access is only needed to add items and notes.",
+            "Buat key pribadi di zotero.org/settings/keys. Izin tulis hanya perlu untuk menambah item dan catatan.",
+        ),
+        status: Status::from_connected(on),
+        body,
+    }
 }
 
 fn wants_json(headers: &HeaderMap) -> bool {

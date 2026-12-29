@@ -577,3 +577,61 @@ async fn unreadable_config_response_is_an_error_not_a_missing_vault() {
     );
     assert!(db.get_user_config_encrypted("a").await.is_err());
 }
+
+// ---------- dashboard forms ----------
+
+#[tokio::test]
+async fn each_settings_form_keeps_what_the_others_saved() {
+    let hub = hub();
+    let cookie = cookie_for(ALICE, &hub.state.env);
+    let save = |fields: &'static [(&'static str, &'static str)]| {
+        form(&hub, "/dashboard/config", &cookie, fields)
+    };
+    save(&[("monitored_urls", "https://one.example.com, https://two.example.com")]).await;
+    save(&[("telegram_bot_token", "1:abc"), ("telegram_chat_id", "77")]).await;
+
+    let page = dashboard(&hub, &cookie).await;
+    assert!(page.contains("https://one.example.com, https://two.example.com"));
+    assert!(page.contains(r#"value="77""#));
+
+    // An empty field that was sent still clears the list.
+    save(&[("monitored_urls", "")]).await;
+    assert!(!dashboard(&hub, &cookie).await.contains("one.example.com"));
+}
+
+#[tokio::test]
+async fn a_refused_save_is_shown_as_an_error() {
+    let hub = hub();
+    let session = cookie_for(ALICE, &hub.state.env);
+    let resp = form(
+        &hub,
+        "/dashboard/integrations/n8n",
+        &session,
+        &[("n8n_url", "http://plain.example.com"), ("n8n_api_key", "k")],
+    )
+    .await;
+    let notice = resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("mcp_cfg_notice="))
+        .and_then(|v| v.split(';').next())
+        .expect("notice cookie")
+        .to_string();
+    let page = dashboard(&hub, &format!("{session}; {notice}")).await;
+    assert!(page.contains(r#"class="notice notice-err""#));
+}
+
+#[tokio::test]
+async fn an_unreadable_vault_is_not_shown_as_disconnected() {
+    let hub = hub();
+    hub.db.upsert_user_config(ALICE, "corrupt").await.unwrap();
+    let page = dashboard(&hub, &cookie_for(ALICE, &hub.state.env)).await;
+    assert!(page.contains("notice-err") && !page.contains("integration-telegram"));
+
+    let healthy = dashboard(&hub, &cookie_for("bob@example.com", &hub.state.env)).await;
+    for key in ["telegram", "n8n", "ai", "zotero", "github", "vercel", "trello", "sites"] {
+        assert!(healthy.contains(&format!(r#"id="integration-{key}""#)), "{key}");
+    }
+}

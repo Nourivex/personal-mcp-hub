@@ -18,17 +18,21 @@ use crate::oauth::{
     DashboardSession, escape_html_attr, hash_token, sanitize_relative_return_to, timing_safe_equal_str,
     verify_dashboard_session_token, verify_google_oauth_state_token,
 };
-use crate::principal::{ADMIN_EMAIL, AccessLevel, OwnerMarker, Principal};
-use crate::services::db::{NewPersonalToken, PersonalTokenRow};
+use crate::principal::{ADMIN_EMAIL, OwnerMarker, Principal};
+use crate::services::db::NewPersonalToken;
 use crate::services::telegram_bot::{SendTelegramOptions, send_telegram_message};
 use crate::services::vault::{
-    MaskedUserIntegrationView, UserIntegrationConfig, delete_vault, load_vault, save_vault,
+    UserIntegrationConfig, delete_vault, load_vault, save_vault,
     to_masked_vault_view,
 };
 use crate::state::AppState;
 
-/// GitHub, Vercel and Trello cards.
+mod automation;
+pub(crate) mod icons;
+/// GitHub, Vercel and Trello.
 mod integrations;
+mod page;
+pub(crate) mod ui;
 
 const DASH_SESSION_COOKIE: &str = "mcp_pub_session";
 const NEW_TOKEN_FLASH_COOKIE: &str = "mcp_new_token_flash";
@@ -37,7 +41,6 @@ const GOOGLE_OAUTH_STATE_COOKIE: &str = "mcp_google_oauth_state";
 
 const SAVED_NOTICE: &str = "Settings saved. Reconnect your MCP client if its tool list does not update.";
 const SAVED_NOTICE_ID: &str = "Konfigurasi tersimpan. Sambungkan ulang klien MCP bila daftar tool belum berubah.";
-mod automation;
 
 const NO_VAULT: &str = "This sign-in method has no access to a vault for this address. Sign in with Google or the passkey.";
 
@@ -45,7 +48,6 @@ const SVG_SUN: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="n
 const SVG_MOON: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>"#;
 const SVG_GLOBE: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>"#;
 const SVG_COPY: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"#;
-const SVG_SHIELD: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>"#;
 
 pub(crate) fn build_cookie<'a>(name: &'a str, value: String, env: &EnvConfig, max_age_sec: i64) -> Cookie<'a> {
     let mut c = Cookie::new(name, value);
@@ -390,425 +392,6 @@ fn render_google_callback_bridge_html() -> String {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_dashboard_html(
-    email: &str,
-    level: AccessLevel,
-    state: &AppState,
-    tokens: &[PersonalTokenRow],
-    vault_view: &MaskedUserIntegrationView,
-    persistent_total: u64,
-    new_token: Option<&str>,
-    notice: Option<&str>,
-    error: Option<&str>,
-    extra_cards: &str,
-) -> String {
-    let usage = state.usage.summary();
-    let mcp_url = format!("{}/mcp", state.env.public_base_url);
-    let mcp_oauth_url = format!("{mcp_url}/oauth");
-
-    let flash_box = new_token
-        .map(|tok| format!(
-            r#"<div style="background:var(--ok-bg);border:1px solid var(--ok-border);padding:14px;border-radius:10px;margin-bottom:16px;">
-        <div style="font-size:12.5px;font-weight:600;color:var(--ok-text);margin-bottom:6px;" data-i18n-en="New Token Created (copy now, it won't be shown again):" data-i18n-id="Token Baru Dibuat (salin sekarang, tidak ditampilkan ulang):">New Token Created (copy now, it won't be shown again):</div>
-        <div style="display:flex;gap:8px;">
-          <input id="new-tok" class="input-mono" type="text" readonly value="{}" />
-          <button type="button" class="btn" onclick="copyById('new-tok', this)">{SVG_COPY} <span data-i18n-en="Copy" data-i18n-id="Salin">Copy</span></button>
-        </div>
-      </div>"#,
-            escape_html_attr(tok)
-        ))
-        .unwrap_or_default();
-
-    let (level_key, level_en, level_id) = match level {
-        AccessLevel::Owner => ("owner", "Access: Owner", "Akses: Owner"),
-        _ => ("user", "Access: Login", "Akses: Login"),
-    };
-
-    let notice_box = notice
-        .map(|n| {
-            let is_err = n.to_lowercase().contains("failed") || n.to_lowercase().contains("gagal");
-            if is_err {
-                format!(r#"<div style="background:var(--err-bg);border:1px solid var(--err-border);color:var(--err-text);padding:11px 14px;border-radius:11px;margin-bottom:16px;font-size:12.5px;font-weight:500;">{}</div>"#, escape_html_attr(n))
-            } else {
-                let translated = if n == SAVED_NOTICE {
-                    format!(r#" data-i18n-en="{SAVED_NOTICE}" data-i18n-id="{SAVED_NOTICE_ID}""#)
-                } else {
-                    String::new()
-                };
-                format!(r#"<div{translated} style="background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok-text);padding:11px 14px;border-radius:11px;margin-bottom:16px;font-size:12.5px;font-weight:500;">{}</div>"#, escape_html_attr(n))
-            }
-        })
-        .unwrap_or_default();
-
-    let err_box = error
-        .map(|e| format!(r#"<div style="background:var(--err-bg);border:1px solid var(--err-border);color:var(--err-text);padding:10px 12px;border-radius:8px;margin-bottom:16px;font-size:12.5px;">{}</div>"#, escape_html_attr(e)))
-        .unwrap_or_default();
-
-    let token_rows = if tokens.is_empty() {
-        r#"<tr><td colspan="5" style="color:var(--dim);" data-i18n-en="No tokens yet. Create one in Card 1 to unlock private integrations." data-i18n-id="Belum ada token aktif. Buat token di Kartu 1 untuk membuka akses integrasi pribadi.">No tokens yet. Create one in Card 1 to unlock private integrations.</td></tr>"#.to_string()
-    } else {
-        tokens
-            .iter()
-            .map(|t| {
-                let status_badge = if t.is_revoked {
-                    r#"<span class="badge badge-err" data-i18n-en="Revoked" data-i18n-id="Dicabut">Revoked</span>"#
-                } else {
-                    r#"<span class="badge badge-ok" data-i18n-en="Active" data-i18n-id="Aktif">Active</span>"#
-                };
-                let action = if t.is_revoked {
-                    "-".to_string()
-                } else {
-                    format!(
-                        r#"<form method="POST" action="/dashboard/tokens/{}/revoke" style="margin:0;">
-                        <button type="submit" class="btn btn-sm" data-i18n-en="Revoke" data-i18n-id="Cabut">Revoke</button>
-                      </form>"#,
-                        t.id
-                    )
-                };
-                format!(
-                    r#"<tr>
-              <td style="font-weight:600;">{}</td>
-              <td class="mono accent">{}...</td>
-              <td>{status_badge}</td>
-              <td class="mono" style="color:var(--dim);font-size:11px;">{}</td>
-              <td style="text-align:right;">{action}</td>
-            </tr>"#,
-                    escape_html_attr(&t.label),
-                    escape_html_attr(&t.token_prefix),
-                    escape_html_attr(&t.created_at),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("")
-    };
-
-    let avatar_char = email
-        .chars()
-        .next()
-        .unwrap_or('U')
-        .to_ascii_uppercase();
-
-    let log_rows = if usage.recent_logs.is_empty() {
-        r#"<tr><td colspan="7" style="color:var(--dim);" data-i18n-en="No recent usage logs recorded." data-i18n-id="Belum ada aktivitas pemakaian tercatat.">No recent usage logs recorded.</td></tr>"#.to_string()
-    } else {
-        usage
-            .recent_logs
-            .iter()
-            .take(25)
-            .map(|l| {
-                let detail_str = l.detail.as_deref().unwrap_or("-");
-                let dur_str = l
-                    .duration_ms
-                    .map(|d| format!("{d} ms"))
-                    .unwrap_or_else(|| "-".to_string());
-                let status_badge = if l.status_code >= 400 {
-                    format!(r#"<span class="badge badge-err mono">{}</span>"#, l.status_code)
-                } else {
-                    format!(r#"<span class="badge badge-ok mono">{}</span>"#, l.status_code)
-                };
-                format!(
-                    r#"<tr>
-              <td class="mono" style="font-size:11px;color:var(--dim);">{}</td>
-              <td><span class="pill">{}</span></td>
-              <td class="mono">{}</td>
-              <td class="mono accent">{}</td>
-              <td><span class="pill">{}</span></td>
-              <td class="mono" style="color:var(--muted);">{}</td>
-              <td>{status_badge}</td>
-            </tr>"#,
-                    escape_html_attr(&l.timestamp),
-                    escape_html_attr(&l.client),
-                    escape_html_attr(&l.method),
-                    escape_html_attr(detail_str),
-                    escape_html_attr(&l.auth_mode),
-                    escape_html_attr(&dur_str),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("")
-    };
-
-    let tg_status = if vault_view.has_telegram_bot_token {
-        format!(
-            r#"<span class="mono" style="color:var(--ok-text);">Saved ({})</span>"#,
-            escape_html_attr(&vault_view.telegram_bot_token_masked)
-        )
-    } else {
-        r#"<span style="color:var(--dim);">Not set</span>"#.to_string()
-    };
-    let tg_placeholder = if vault_view.has_telegram_bot_token {
-        "•••••••• (leave blank to keep)"
-    } else {
-        "123456789:ABC..."
-    };
-
-    let n8n_status = if vault_view.has_n8n_webhook_secret {
-        format!(
-            r#"<span class="mono" style="color:var(--ok-text);">Saved ({})</span>"#,
-            escape_html_attr(&vault_view.n8n_webhook_secret_masked)
-        )
-    } else {
-        r#"<span style="color:var(--dim);">Optional</span>"#.to_string()
-    };
-    let n8n_placeholder = if vault_view.has_n8n_webhook_secret {
-        "•••••••• (leave blank to keep)"
-    } else {
-        "Optional secret header"
-    };
-
-    let gh_status = if vault_view.has_github_token {
-        format!(
-            r#"<span class="mono" style="color:var(--ok-text);">Saved ({})</span>"#,
-            escape_html_attr(&vault_view.github_token_masked)
-        )
-    } else {
-        r#"<span style="color:var(--dim);">Optional</span>"#.to_string()
-    };
-    let gh_placeholder = if vault_view.has_github_token {
-        "•••••••• (leave blank to keep)"
-    } else {
-        "ghp_... / github_pat_..."
-    };
-
-    let client_script = i18n_client_script();
-    let zotero_card = crate::research::dashboard::zotero_card(&vault_view.zotero);
-
-    format!(
-        r##"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Dashboard — Personal MCP Hub</title>
-  <link rel="icon" href="/favicon.ico" />
-  {THEME_LANG_INIT_SCRIPT}
-  <style>
-    {SHARED_THEME_CSS}
-    * {{ box-sizing: border-box; }}
-    body {{ margin:0; background-color:var(--bg); background-image:var(--bg-glow); background-attachment:fixed; color:var(--text); font-family: var(--sans); font-size:13.5px; -webkit-font-smoothing:antialiased; }}
-    .container {{ max-width: 1120px; margin: 0 auto; padding: 16px 20px 64px; }}
-    .topbar {{ position:sticky; top:12px; z-index:20; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; background:var(--surface); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); border:1px solid var(--border); border-radius:14px; box-shadow:var(--shadow); margin-bottom:20px; }}
-    .stack {{ display:flex; flex-direction:column; gap:18px; }}
-    .bento {{ display:grid; grid-template-columns:repeat(12, minmax(0, 1fr)); gap:18px; align-items:start; }}
-    .col-5 {{ grid-column:span 5; }}
-    .col-7 {{ grid-column:span 7; }}
-    @media (max-width: 920px) {{ .col-5, .col-7 {{ grid-column:span 12; }} }}
-    .avatar {{ width:34px; height:34px; border-radius:10px; background:linear-gradient(135deg, var(--accent), var(--accent-2)); color:#FFFFFF; font-weight:700; font-size:14px; display:flex; align-items:center; justify-content:center; }}
-    .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }}
-    .kpi-card {{ background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:16px 18px; box-shadow:var(--shadow); position:relative; overflow:hidden; }}
-    .kpi-card::after {{ content:""; position:absolute; top:0; left:0; right:0; height:2px; background:linear-gradient(90deg, var(--accent), var(--accent-2)); opacity:0.55; }}
-    .kpi-label {{ font-size:11.5px; color:var(--dim); font-weight:600; text-transform:uppercase; letter-spacing:0.04em; }}
-    .kpi-val {{ font-size:24px; font-weight:800; letter-spacing:-0.02em; margin-top:4px; }}
-    .card {{ background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:20px 22px; box-shadow:var(--shadow); }}
-    .card h2 {{ margin:0 0 10px; font-size:16px; letter-spacing:-0.015em; }}
-    .mono {{ font-family: var(--mono); }}
-    .accent {{ color: var(--accent); }}
-    .pill {{ display:inline-block; padding:3px 9px; border-radius:999px; border:1px solid var(--border); background:var(--surface-2); font-family:var(--mono); font-size:11px; color:var(--muted); }}
-    .badge {{ display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid transparent; }}
-    .badge-ok {{ color:var(--ok-text); background:var(--ok-bg); border-color:var(--ok-border); }}
-    .badge-err {{ color:var(--err-text); background:var(--err-bg); border-color:var(--err-border); }}
-    .btn {{ display:inline-flex; align-items:center; gap:6px; padding:8px 13px; border-radius:9px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); font-size:12.5px; font-weight:600; cursor:pointer; text-decoration:none; transition:border-color .15s ease, transform .12s ease; }}
-    .btn:hover {{ border-color:var(--border-strong); transform:translateY(-1px); }}
-    .btn-primary {{ background:linear-gradient(135deg, var(--accent), var(--accent-2)); color:#FFFFFF; border-color:transparent; }}
-    .btn-sm {{ padding:5px 10px; font-size:11.5px; }}
-    .input-mono {{ width:100%; padding:9px 11px; border-radius:9px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); font-family:var(--mono); font-size:12.5px; outline:none; }}
-    .input-mono:focus {{ border-color:var(--accent); }}
-    table {{ width:100%; border-collapse:collapse; font-size:12.5px; }}
-    th {{ text-align:left; font-size:10.5px; color:var(--dim); padding:8px; border-bottom:1px solid var(--border); text-transform:uppercase; letter-spacing:0.04em; }}
-    td {{ padding:9px 8px; border-bottom:1px solid var(--border); }}
-    tr:last-child td {{ border-bottom:none; }}
-  </style>
-</head>
-<body>
-  <div class="container">
-    <header class="topbar">
-      <div style="display:flex;align-items:center;gap:11px;">
-        <img src="/icon.png" alt="MCP Hub" width="34" height="34" style="border-radius:9px;border:1px solid var(--border);" />
-        <div>
-          <div style="font-weight:700;font-size:14.5px;letter-spacing:-0.01em;">Personal MCP Dashboard</div>
-          <div style="font-size:11.5px;color:var(--muted);">Rust Stateless Console</div>
-        </div>
-      </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <div style="display:inline-flex;align-items:center;gap:8px;padding:4px 10px 4px 4px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);">
-          <div class="avatar" style="width:26px;height:26px;border-radius:7px;font-size:12px;">{avatar_char}</div>
-          <span style="font-size:12px;font-weight:600;">{email_attr}</span>
-        </div>
-        <span class="badge badge-ok" data-access-level="{level_key}" data-i18n-en="{level_en}" data-i18n-id="{level_id}">{level_en}</span>
-        <button id="lang-toggle" type="button" class="btn btn-sm" onclick="toggleLang()">{SVG_GLOBE} <span id="lang-label">EN</span></button>
-        <button id="theme-toggle" type="button" class="btn btn-sm" onclick="toggleTheme()"></button>
-        <a href="/" class="btn btn-sm" data-i18n-en="Public Home" data-i18n-id="Beranda">Public Home</a>
-        <a href="/dashboard/logout" class="btn btn-sm" data-i18n-en="Sign Out" data-i18n-id="Keluar">Sign Out</a>
-      </div>
-    </header>
-
-    {flash_box}
-    {notice_box}
-    {err_box}
-
-    <div class="stack">
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-label" data-i18n-en="Total Requests" data-i18n-id="Total Permintaan">Total Requests</div>
-          <div class="kpi-val">{total_req}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label" data-i18n-en="Public Access" data-i18n-id="Akses Publik">Public Access</div>
-          <div class="kpi-val accent">{public_req}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label" data-i18n-en="Bearer / OAuth" data-i18n-id="Token / OAuth">Bearer / OAuth</div>
-          <div class="kpi-val" style="color:var(--ok-text);">{bearer_req}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label" data-i18n-en="Rate Limited (429)" data-i18n-id="Dibatasi (429)">Rate Limited (429)</div>
-          <div class="kpi-val" style="color:var(--err-text);">{rl_req}</div>
-        </div>
-      </div>
-
-      <div class="bento">
-        <section class="card col-5">
-          <h2 data-i18n-en="Quick Connect &amp; Access Tokens" data-i18n-id="Koneksi Cepat &amp; Token Akses">Quick Connect &amp; Access Tokens</h2>
-          <p style="margin:0 0 14px;color:var(--muted);font-size:12.5px;" data-i18n-en="Use Public MCP for zero-auth tools, or OAuth / Bearer token for private integrations." data-i18n-id="Gunakan MCP Publik untuk tool terbuka, atau OAuth / token Bearer untuk integrasi pribadi.">
-            Use Public MCP for zero-auth tools, or OAuth / Bearer token for private integrations.
-          </p>
-
-          <div style="display:flex;flex-direction:column;gap:12px;margin-bottom:18px;">
-            <div>
-              <label style="display:block;font-size:11px;font-weight:600;color:var(--dim);margin-bottom:4px;text-transform:uppercase;letter-spacing:0.04em;" data-i18n-en="Public / CLI Endpoint" data-i18n-id="Endpoint Publik / CLI">Public / CLI Endpoint</label>
-              <div style="display:flex;gap:8px;">
-                <input id="dash-mcp-url" class="input-mono accent" type="text" readonly value="{mcp_url_attr}" />
-                <button type="button" class="btn" onclick="copyById('dash-mcp-url', this)">{SVG_COPY} <span data-i18n-en="Copy" data-i18n-id="Salin">Copy</span></button>
-              </div>
-            </div>
-            <div>
-              <label style="display:block;font-size:11px;font-weight:600;color:var(--dim);margin-bottom:4px;text-transform:uppercase;letter-spacing:0.04em;" data-i18n-en="Web AI OAuth Endpoint" data-i18n-id="Endpoint OAuth Web AI">Web AI OAuth Endpoint</label>
-              <div style="display:flex;gap:8px;">
-                <input id="dash-mcp-oauth-url" class="input-mono accent" type="text" readonly value="{mcp_oauth_url_attr}" />
-                <button type="button" class="btn" onclick="copyById('dash-mcp-oauth-url', this)">{SVG_COPY} <span data-i18n-en="Copy" data-i18n-id="Salin">Copy</span></button>
-              </div>
-            </div>
-          </div>
-
-          <div style="border-top:1px solid var(--border);padding-top:16px;">
-            <form method="POST" action="/dashboard/tokens" style="display:flex;gap:8px;align-items:end;margin:0 0 14px;">
-              <div style="flex:1;">
-                <label for="tok-label" style="display:block;font-size:11px;font-weight:600;color:var(--dim);margin-bottom:4px;text-transform:uppercase;letter-spacing:0.04em;" data-i18n-en="New Personal Token" data-i18n-id="Buat Token Baru">New Personal Token</label>
-                <input id="tok-label" name="label" class="input-mono" type="text" required placeholder="e.g. work-laptop" />
-              </div>
-              <button type="submit" class="btn btn-primary" data-i18n-en="Generate" data-i18n-id="Buat">Generate</button>
-            </form>
-            <div style="overflow-x:auto;">
-              <table>
-                <thead><tr><th>Label</th><th>Prefix</th><th>Status</th><th>Created</th><th></th></tr></thead>
-                <tbody>{token_rows}</tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
-        <section class="card col-7">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-            <h2 style="margin:0;" data-i18n-en="Encrypted Private Vault" data-i18n-id="Vault Integrasi Terenkripsi">Encrypted Private Vault</h2>
-            <span class="badge badge-ok">{SVG_SHIELD} <span data-i18n-en="AES-256-GCM" data-i18n-id="AES-256-GCM">AES-256-GCM</span></span>
-          </div>
-          <p style="margin:0 0 16px;color:var(--muted);font-size:12.5px;" data-i18n-en="Credentials are encrypted before storage and never returned in plaintext. Leave secret fields blank to keep existing values." data-i18n-id="Kredensial dienkripsi sebelum disimpan dan tidak pernah dikirim ulang secara terbuka. Kosongkan kolom rahasia jika tidak ingin mengubahnya.">
-            Credentials are encrypted before storage and never returned in plaintext. Leave secret fields blank to keep existing values.
-          </p>
-          <form id="vault-form" method="POST" action="/dashboard/config" autocomplete="off" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;">
-            <div>
-              <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
-                <label for="tg-token">Telegram Bot Token</label>
-                {tg_status}
-              </div>
-              <input id="tg-token" name="telegram_bot_token" class="input-mono" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="{tg_placeholder}" />
-            </div>
-            <div>
-              <label for="tg-chat" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">Telegram Chat ID</label>
-              <input id="tg-chat" name="telegram_chat_id" class="input-mono" type="text" autocomplete="off" data-lpignore="true" value="{tg_chat_attr}" placeholder="987654321" />
-            </div>
-            <div>
-              <label for="n8n-url" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">n8n Webhook Base URL</label>
-              <input id="n8n-url" name="n8n_webhook_base_url" class="input-mono" type="url" autocomplete="off" value="{n8n_url_attr}" placeholder="https://n8n.yourdomain.com" />
-            </div>
-            <div>
-              <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
-                <label for="n8n-sec">n8n Webhook Secret</label>
-                {n8n_status}
-              </div>
-              <input id="n8n-sec" name="n8n_webhook_secret" class="input-mono" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="{n8n_placeholder}" />
-            </div>
-            <div style="grid-column:1 / -1;">
-              <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;color:var(--muted);">
-                <label for="gh-tok">GitHub Personal Token (Private Repos)</label>
-                {gh_status}
-              </div>
-              <input id="gh-tok" name="github_token" class="input-mono" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="{gh_placeholder}" />
-            </div>
-            <div style="grid-column:1 / -1;">
-              <label for="mon-urls" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);" data-i18n-en="Monitored URLs (comma-separated)" data-i18n-id="Daftar URL Pemantauan (pisahkan dengan koma)">Monitored URLs (comma-separated)</label>
-              <input id="mon-urls" name="monitored_urls" class="input-mono" type="text" autocomplete="off" value="{mon_urls_attr}" placeholder="https://mysite.com, https://api.mysite.com" />
-            </div>
-          </form>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="submit" form="vault-form" class="btn btn-primary" data-i18n-en="Save Settings" data-i18n-id="Simpan Konfigurasi">Save Settings</button>
-              <form method="POST" action="/dashboard/config/test-telegram" style="margin:0;">
-                <button type="submit" class="btn" data-i18n-en="Test Telegram" data-i18n-id="Test Telegram">Test Telegram</button>
-              </form>
-            </div>
-            <form method="POST" action="/dashboard/config/delete" style="margin:0;">
-              <button type="submit" class="btn" style="color:var(--err-text);border-color:var(--err-border);background:var(--err-bg);" data-i18n-en="Delete Vault" data-i18n-id="Hapus Vault">Delete Vault</button>
-            </form>
-          </div>
-        </section>
-      </div>
-
-      {automation_cards}
-      {extra_cards}
-      {zotero_card}
-
-      <section class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-          <h2 style="margin:0;" data-i18n-en="Live Request &amp; Tool Telemetry" data-i18n-id="Telemetri Request &amp; Tool Live">Live Request &amp; Tool Telemetry</h2>
-          <span class="pill" data-i18n-en="Latest 25 events" data-i18n-id="25 aktivitas terbaru">Latest 25 events</span>
-        </div>
-        <div style="overflow-x:auto;">
-          <table>
-            <thead><tr><th>Timestamp</th><th>Client</th><th>Method</th><th>Tool / Detail</th><th>Mode</th><th>Duration</th><th>Status</th></tr></thead>
-            <tbody>{log_rows}</tbody>
-          </table>
-        </div>
-      </section>
-    </div>
-  </div>
-  <script>
-    {client_script}
-    function copyById(id, btn) {{
-      var el = document.getElementById(id);
-      if (navigator.clipboard) navigator.clipboard.writeText(el.value);
-      var old = btn.innerHTML;
-      btn.textContent = (document.documentElement.getAttribute('data-lang') === 'id') ? 'Tersalin!' : 'Copied!';
-      setTimeout(function () {{ btn.innerHTML = old; }}, 1200);
-    }}
-  </script>
-</body>
-</html>"##,
-        automation_cards = automation::cards(vault_view),
-        email_attr = escape_html_attr(email),
-        mcp_url_attr = escape_html_attr(&mcp_url),
-        mcp_oauth_url_attr = escape_html_attr(&mcp_oauth_url),
-        tg_chat_attr = escape_html_attr(&vault_view.telegram_chat_id),
-        n8n_url_attr = escape_html_attr(&vault_view.n8n_webhook_base_url),
-        mon_urls_attr = escape_html_attr(&vault_view.monitored_urls_csv),
-        total_req = persistent_total.max(usage.total_requests),
-        public_req = usage.public_requests,
-        bearer_req = usage.bearer_requests,
-        rl_req = usage.rate_limited,
-    )
-}
-
 async fn dashboard_get(
     State(state): State<Arc<AppState>>,
     jar: CookieJar,
@@ -839,43 +422,28 @@ async fn dashboard_get(
         jar = jar.remove(removal_cookie(CONFIG_NOTICE_COOKIE));
     }
 
-    let mut tokens = Vec::new();
-    let mut vault_view = to_masked_vault_view(None);
-    let mut db_error: Option<String> = None;
-    let mut extra_cards = String::new();
-
-    let (tok_res, cfg_res, stats_res) = tokio::join!(
+    let (tokens, vault, stats) = tokio::join!(
         state.db.list_personal_tokens(&session.email),
         load_vault(state.db.as_ref(), &principal, &state.env),
         state.db.get_persistent_usage_stats(),
     );
-    match (tok_res, cfg_res) {
-        (Ok(toks), Ok(cfg)) => {
-            tokens = toks;
-            vault_view = to_masked_vault_view(cfg.as_ref());
-            extra_cards = integrations::cards(cfg.as_ref());
-        }
-        (Err(e), _) | (_, Err(e)) => {
-            db_error = Some(e);
-        }
-    }
-    if principal.vault_id().is_none() {
-        db_error = Some(NO_VAULT.to_string());
-    }
-    let persistent_total = stats_res.map(|(t, _)| t).unwrap_or(0);
-
-    let html = render_dashboard_html(
-        &session.email,
-        principal.level(),
-        &state,
-        &tokens,
-        &vault_view,
-        persistent_total,
-        new_token.as_deref(),
-        notice.as_deref(),
-        db_error.as_deref(),
-        &extra_cards,
-    );
+    let vault = if principal.vault_id().is_none() {
+        Err(NO_VAULT.to_string())
+    } else {
+        vault
+    };
+    let error = tokens.as_ref().err().cloned();
+    let html = page::render(&page::DashboardPage {
+        email: &session.email,
+        level: principal.level(),
+        state: &state,
+        tokens: tokens.as_deref().unwrap_or_default(),
+        vault,
+        error,
+        persistent_total: stats.map(|(total, _)| total).unwrap_or(0),
+        new_token: new_token.as_deref(),
+        notice: notice.as_deref(),
+    });
 
     (jar, Html(html)).into_response()
 }
@@ -1478,15 +1046,16 @@ async fn dashboard_config_save(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let monitored_urls: Vec<String> = input
-        .get("monitored_urls")
-        .map(|s| {
+    // Each dashboard form sends only its own fields; an absent field keeps its value.
+    let monitored_urls = match input.get("monitored_urls") {
+        Some(s) => Some(
             s.split(',')
                 .map(|u| u.trim().to_string())
                 .filter(|u| !u.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+                .collect(),
+        ),
+        None => existing.monitored_urls,
+    };
 
     let updated = UserIntegrationConfig {
         telegram_bot_token: new_tg_token.or(existing.telegram_bot_token),
@@ -1506,7 +1075,7 @@ async fn dashboard_config_save(
         ),
         n8n_webhook_secret: new_n8n_secret.or(existing.n8n_webhook_secret),
         github_token: new_gh_token.or(existing.github_token),
-        monitored_urls: Some(monitored_urls),
+        monitored_urls,
         automation: existing.automation,
         developer: existing.developer,
         // Managed by their own forms.

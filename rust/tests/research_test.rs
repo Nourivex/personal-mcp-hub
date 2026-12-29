@@ -893,7 +893,7 @@ async fn dashboard_validates_keeps_tests_and_disconnects_the_key() {
         .body(Body::empty())
         .unwrap();
     let page = read_body_str(build_router(hub.state.clone()).oneshot(req).await.unwrap()).await;
-    assert!(page.contains("zotero-card") && page.contains("UvWx") && !page.contains(KEY));
+    assert!(page.contains("integration-zotero") && page.contains("UvWx") && !page.contains(KEY));
 
     post(&hub, "/dashboard/zotero/disconnect", &c, "").await;
     assert!(stored(&hub, ALICE).await.is_none());

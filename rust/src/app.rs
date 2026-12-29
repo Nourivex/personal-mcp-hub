@@ -102,6 +102,10 @@ async fn favicon_ico(State(state): State<Arc<AppState>>) -> Response {
     serve_public_asset(&state, "favicon.ico", "image/x-icon").await
 }
 
+async fn font(State(state): State<Arc<AppState>>) -> Response {
+    serve_public_asset(&state, "fonts/plus-jakarta-sans.woff2", "font/woff2").await
+}
+
 /// What every usage record of one request shares.
 struct RequestInfo {
     method: String,
@@ -372,6 +376,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/icon.png", get(icon_png))
         .route("/icon.svg", get(icon_svg))
         .route("/favicon.ico", get(favicon_ico))
+        .route("/fonts/plus-jakarta-sans.woff2", get(font))
         .route("/apple-touch-icon.png", get(icon_png))
         .route("/webhook/telegram/{secret}", post(telegram_webhook))
         .merge(oauth_routes())

@@ -1,4 +1,4 @@
-//! Dashboard cards for GitHub, Vercel and Trello: save, test and disconnect.
+//! GitHub, Vercel and Trello on the dashboard: save, test and disconnect.
 
 use std::sync::Arc;
 
@@ -12,11 +12,11 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 
+use super::ui::{Status, Tile, field, form, secret};
 use super::{
-    CONFIG_NOTICE_COOKIE, NO_VAULT, SAVED_NOTICE, build_cookie, dashboard_session,
+    CONFIG_NOTICE_COOKIE, NO_VAULT, SAVED_NOTICE, build_cookie, dashboard_session, icons,
     parse_form_or_json, server_error, unauthorized,
 };
-use crate::oauth::escape_html_attr;
 use crate::services::vault::{UserIntegrationConfig, load_vault, mask_secret, save_vault};
 use crate::state::AppState;
 use crate::tools::personal::api::ApiBases;
@@ -26,139 +26,79 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/dashboard/integrations/{service}/{action}", post(handle))
 }
 
-struct Field {
-    name: &'static str,
-    label: &'static str,
-    secret: bool,
-    value: String,
-}
-
-fn field(name: &'static str, label: &'static str, secret: bool, value: &Option<String>) -> Field {
-    Field {
-        name,
-        label,
-        secret,
-        value: value.clone().unwrap_or_default(),
-    }
-}
-
-fn button(action: &str, en: &str, id: &str, style: &str) -> String {
-    format!(
-        r#"<button type="submit" formaction="{action}" formnovalidate class="btn btn-sm" style="{style}" data-i18n-en="{en}" data-i18n-id="{id}">{en}</button>"#
-    )
-}
-
-fn card(
-    service: &str,
-    title: &str,
-    connected: bool,
-    help_en: &str,
-    help_id: &str,
-    fields: &[Field],
-) -> String {
-    let base = format!("/dashboard/integrations/{service}");
-    let (badge, en, id) = if connected {
-        ("badge-ok", "Connected", "Terhubung")
-    } else {
-        ("badge-err", "Not connected", "Belum terhubung")
-    };
-    let inputs: String = fields
-        .iter()
-        .map(|f| {
-            let id = format!("{service}-{}", f.name);
-            let (kind, value, placeholder) = if f.secret && !f.value.is_empty() {
-                ("password", String::new(), format!("{} (leave blank to keep)", mask_secret(Some(&f.value))))
-            } else if f.secret {
-                ("password", String::new(), String::new())
-            } else {
-                ("text", f.value.clone(), String::new())
-            };
-            format!(
-                r#"<div><label for="{id}" style="display:block;margin-bottom:4px;font-size:12px;color:var(--muted);">{label}</label>
-<input id="{id}" name="{name}" class="input-mono" type="{kind}" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" value="{value}" placeholder="{placeholder}" /></div>"#,
-                label = f.label,
-                name = f.name,
-                value = escape_html_attr(&value),
-                placeholder = escape_html_attr(&placeholder),
-            )
-        })
-        .collect();
-    let mut buttons = String::new();
-    if !fields.is_empty() {
-        buttons.push_str(
-            r#"<button type="submit" class="btn btn-sm btn-primary" data-i18n-en="Save" data-i18n-id="Simpan">Save</button>"#,
-        );
-    }
-    buttons.push_str(&button(
-        &format!("{base}/test"),
-        "Test connection",
-        "Tes koneksi",
-        "",
-    ));
-    buttons.push_str(&button(
-        &format!("{base}/disconnect"),
-        "Disconnect",
-        "Putuskan",
-        "color:var(--err-text);border-color:var(--err-border);background:var(--err-bg);",
-    ));
-    // The first submit button is Save, so Enter never disconnects.
-    format!(
-        r#"<section class="card" id="integration-{service}" style="min-width:0;">
-<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-<h2 style="margin:0;">{title}</h2><span class="badge {badge}" data-i18n-en="{en}" data-i18n-id="{id}">{en}</span></div>
-<p style="margin:0 0 12px;color:var(--muted);font-size:12.5px;" data-i18n-en="{help_en}" data-i18n-id="{help_id}">{help_en}</p>
-<form method="POST" action="{base}/save" autocomplete="off" style="display:flex;flex-direction:column;gap:10px;margin:0;">
-{inputs}<div style="display:flex;gap:8px;flex-wrap:wrap;">{buttons}</div></form></section>"#
-    )
-}
-
-pub(super) fn cards(cfg: Option<&UserIntegrationConfig>) -> String {
-    let cfg = cfg.cloned().unwrap_or_default();
-    let dev = &cfg.developer;
-    let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.is_empty());
-    let github = card(
-        "github",
-        "GitHub",
-        set(&cfg.github_token),
-        "Uses the GitHub token saved in the vault above. A fine-grained token with read access, plus Issues write to open issues, is enough.",
-        "Memakai token GitHub yang disimpan di vault di atas. Token fine-grained dengan akses baca, ditambah Issues write untuk membuat issue, sudah cukup.",
-        &[],
+pub(super) fn tiles(cfg: Option<&UserIntegrationConfig>) -> [Tile; 2] {
+    let dev = cfg.map(|c| c.developer.clone()).unwrap_or_default();
+    let mask = |v: &Option<String>| mask_secret(v.as_deref());
+    let (vercel, key, token) = (
+        mask(&dev.vercel_token),
+        mask(&dev.trello_api_key),
+        mask(&dev.trello_token),
     );
-    let vercel = card(
-        "vercel",
-        "Vercel",
-        set(&dev.vercel_token),
-        "Create a token in Vercel account settings. Team ID is only needed for team projects.",
-        "Buat token di pengaturan akun Vercel. Team ID hanya perlu untuk proyek tim.",
-        &[
-            field("vercel_token", "Vercel Token", true, &dev.vercel_token),
-            field(
-                "vercel_team_id",
-                "Team ID (optional)",
-                false,
-                &dev.vercel_team_id,
+    let (vercel_on, trello_on) = (!vercel.is_empty(), !key.is_empty() && !token.is_empty());
+    [
+        Tile {
+            key: "vercel",
+            icon: icons::VERCEL,
+            title: ("Vercel", "Vercel"),
+            about: (
+                "Follow the status of your deploys.",
+                "Pantau status deploy Anda.",
             ),
-        ],
-    );
-    let trello = card(
-        "trello",
-        "Trello",
-        set(&dev.trello_api_key) && set(&dev.trello_token),
-        "Create an API key in the Trello Power-Up admin page, then generate a token for your account.",
-        "Buat API key di halaman admin Power-Up Trello, lalu buat token untuk akun Anda.",
-        &[
-            field(
-                "trello_api_key",
-                "Trello API Key",
-                true,
-                &dev.trello_api_key,
+            intro: (
+                "Create a token in your Vercel account settings. The team ID is only needed for team projects.",
+                "Buat token di pengaturan akun Vercel. Team ID hanya perlu untuk proyek tim.",
             ),
-            field("trello_token", "Trello Token", true, &dev.trello_token),
-        ],
-    );
-    format!(
-        r#"<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:18px;align-items:start;">{github}{vercel}{trello}</div>"#
-    )
+            status: Status::from_connected(vercel_on),
+            body: form(
+                "/dashboard/integrations/vercel/save",
+                &(secret(
+                    "vercel-token",
+                    "vercel_token",
+                    ("Token", "Token"),
+                    &vercel,
+                    "",
+                ) + &field(
+                    "vercel-team",
+                    "vercel_team_id",
+                    "text",
+                    ("Team ID (optional)", "Team ID (opsional)"),
+                    dev.vercel_team_id.as_deref().unwrap_or_default(),
+                    "team_...",
+                )),
+                vercel_on.then_some("/dashboard/integrations/vercel/test"),
+                vercel_on.then_some("/dashboard/integrations/vercel/disconnect"),
+            ),
+        },
+        Tile {
+            key: "trello",
+            icon: icons::TRELLO,
+            title: ("Trello", "Trello"),
+            about: ("Read and create cards.", "Lihat dan buat kartu."),
+            intro: (
+                "Create an API key in the Trello Power-Up admin page, then generate a token for your account.",
+                "Buat API key di halaman admin Power-Up Trello, lalu buat token untuk akun Anda.",
+            ),
+            status: Status::from_connected(trello_on),
+            body: form(
+                "/dashboard/integrations/trello/save",
+                &(secret(
+                    "trello-key",
+                    "trello_api_key",
+                    ("API key", "API key"),
+                    &key,
+                    "",
+                ) + &secret(
+                    "trello-token",
+                    "trello_token",
+                    ("Token", "Token"),
+                    &token,
+                    "",
+                )),
+                trello_on.then_some("/dashboard/integrations/trello/test"),
+                trello_on.then_some("/dashboard/integrations/trello/disconnect"),
+            ),
+        },
+    ]
 }
 
 async fn handle(

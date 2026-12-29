@@ -13,6 +13,11 @@
 - `check_services_health` menerima maksimal 20 target per panggilan. Error Telegram tidak lagi memuat token bot.
 - Notifikasi blueprint pengguna memakai bot Telegram miliknya. Kegagalan notifikasi tidak menggagalkan penyimpanan.
 
+### Dashboard Baru
+- Dashboard dibagi menjadi Ringkasan, Integrasi, dan Aktivitas. Tiap layanan punya kotak yang seragam dan formulir sendiri, dengan konfirmasi sebelum memutuskan atau menghapus.
+- Font Plus Jakarta Sans (lisensi OFL) disajikan dari server sendiri.
+- Menyimpan satu formulir tidak lagi mengosongkan daftar URL pantauan, dan penyimpanan yang ditolak kini tampil sebagai error.
+
 ### Riset dan Zotero
 - Tool publik baru: `search_papers`, `verify_doi`, `audit_seo_page`.
 - Tool Zotero (library pribadi): cari, koleksi, detail item, daftar pustaka, tambah via DOI, dan catatan. Key disimpan terenkripsi per akun; tool tulis hanya untuk key berizin tulis.
