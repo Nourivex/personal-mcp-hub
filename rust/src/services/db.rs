@@ -80,9 +80,16 @@ pub fn hash_url(url: &str) -> String {
 
 #[async_trait]
 pub trait DatabaseBackend: Send + Sync {
-    async fn insert_sent_news(&self, items: Vec<NewSentNewsItem>) -> Result<usize, String>;
+    // Blueprint dan riwayat berita: server memakai service role yang melewati RLS,
+    // jadi setiap query wajib menulis dan memfilter owner_id.
+    async fn insert_sent_news(
+        &self,
+        owner_id: &str,
+        items: Vec<NewSentNewsItem>,
+    ) -> Result<usize, String>;
     async fn query_news_history(
         &self,
+        owner_id: &str,
         days: i64,
         keyword: Option<&str>,
     ) -> Result<Vec<SentNewsRow>, String>;
@@ -99,9 +106,10 @@ pub trait DatabaseBackend: Send + Sync {
         mark_as_read: bool,
     ) -> Result<Vec<TelegramInboxRow>, String>;
 
-    async fn get_next_blueprint_version(&self, slug: &str) -> Result<i32, String>;
+    async fn get_next_blueprint_version(&self, owner_id: &str, slug: &str) -> Result<i32, String>;
     async fn insert_project_blueprint(
         &self,
+        owner_id: &str,
         slug: &str,
         version: i32,
         title: &str,
@@ -109,11 +117,13 @@ pub trait DatabaseBackend: Send + Sync {
     ) -> Result<ProjectBlueprintRow, String>;
     async fn list_project_blueprints(
         &self,
+        owner_id: &str,
         slug: Option<&str>,
         limit: usize,
     ) -> Result<Vec<ProjectBlueprintSummary>, String>;
     async fn get_project_blueprint(
         &self,
+        owner_id: &str,
         slug: &str,
         version: Option<i32>,
     ) -> Result<Option<ProjectBlueprintRow>, String>;
@@ -170,7 +180,11 @@ impl SupabaseDb {
 
 #[async_trait]
 impl DatabaseBackend for SupabaseDb {
-    async fn insert_sent_news(&self, items: Vec<NewSentNewsItem>) -> Result<usize, String> {
+    async fn insert_sent_news(
+        &self,
+        owner_id: &str,
+        items: Vec<NewSentNewsItem>,
+    ) -> Result<usize, String> {
         if items.is_empty() {
             return Ok(0);
         }
@@ -178,6 +192,7 @@ impl DatabaseBackend for SupabaseDb {
             .into_iter()
             .map(|item| {
                 serde_json::json!({
+                    "owner_id": owner_id,
                     "url_hash": hash_url(&item.url),
                     "url": item.url.trim(),
                     "title": item.title.trim(),
@@ -186,7 +201,7 @@ impl DatabaseBackend for SupabaseDb {
             })
             .collect();
 
-        let url = format!("{}/mcp_sent_news_history?on_conflict=url_hash&select=id", self.rest_base);
+        let url = format!("{}/mcp_sent_news_history?on_conflict=owner_id,url_hash&select=id", self.rest_base);
         let res = self
             .auth_headers(self.client.post(&url))
             .header("Prefer", "resolution=ignore-duplicates,return=representation")
@@ -206,14 +221,16 @@ impl DatabaseBackend for SupabaseDb {
 
     async fn query_news_history(
         &self,
+        owner_id: &str,
         days: i64,
         keyword: Option<&str>,
     ) -> Result<Vec<SentNewsRow>, String> {
         let clamped_days = days.clamp(1, 30);
         let cutoff = (Utc::now() - Duration::days(clamped_days)).to_rfc3339();
         let mut url = format!(
-            "{}/mcp_sent_news_history?select=*&sent_at=gte.{}&order=sent_at.desc",
+            "{}/mcp_sent_news_history?select=*&owner_id=eq.{}&sent_at=gte.{}&order=sent_at.desc",
             self.rest_base,
+            urlencoding::encode(owner_id),
             urlencoding::encode(&cutoff)
         );
 
@@ -337,10 +354,11 @@ impl DatabaseBackend for SupabaseDb {
         Ok(rows)
     }
 
-    async fn get_next_blueprint_version(&self, slug: &str) -> Result<i32, String> {
+    async fn get_next_blueprint_version(&self, owner_id: &str, slug: &str) -> Result<i32, String> {
         let url = format!(
-            "{}/mcp_project_blueprints?select=version&slug=eq.{}&order=version.desc&limit=1",
+            "{}/mcp_project_blueprints?select=version&owner_id=eq.{}&slug=eq.{}&order=version.desc&limit=1",
             self.rest_base,
+            urlencoding::encode(owner_id),
             urlencoding::encode(slug)
         );
         let res = self
@@ -365,6 +383,7 @@ impl DatabaseBackend for SupabaseDb {
 
     async fn insert_project_blueprint(
         &self,
+        owner_id: &str,
         slug: &str,
         version: i32,
         title: &str,
@@ -372,6 +391,7 @@ impl DatabaseBackend for SupabaseDb {
     ) -> Result<ProjectBlueprintRow, String> {
         let url = format!("{}/mcp_project_blueprints?select=*", self.rest_base);
         let body = serde_json::json!({
+            "owner_id": owner_id,
             "slug": slug,
             "version": version,
             "title": title,
@@ -401,12 +421,14 @@ impl DatabaseBackend for SupabaseDb {
 
     async fn list_project_blueprints(
         &self,
+        owner_id: &str,
         slug: Option<&str>,
         limit: usize,
     ) -> Result<Vec<ProjectBlueprintSummary>, String> {
         let mut url = format!(
-            "{}/mcp_project_blueprints?select=id,slug,version,title,created_at&order=created_at.desc&limit={}",
+            "{}/mcp_project_blueprints?select=id,slug,version,title,created_at&owner_id=eq.{}&order=created_at.desc&limit={}",
             self.rest_base,
+            urlencoding::encode(owner_id),
             limit.clamp(1, 50)
         );
         if let Some(s) = slug.map(str::trim).filter(|s| !s.is_empty()) {
@@ -432,12 +454,14 @@ impl DatabaseBackend for SupabaseDb {
 
     async fn get_project_blueprint(
         &self,
+        owner_id: &str,
         slug: &str,
         version: Option<i32>,
     ) -> Result<Option<ProjectBlueprintRow>, String> {
         let mut url = format!(
-            "{}/mcp_project_blueprints?select=*&slug=eq.{}&order=version.desc&limit=1",
+            "{}/mcp_project_blueprints?select=*&owner_id=eq.{}&slug=eq.{}&order=version.desc&limit=1",
             self.rest_base,
+            urlencoding::encode(owner_id),
             urlencoding::encode(slug)
         );
         if let Some(v) = version {

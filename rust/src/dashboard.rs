@@ -18,6 +18,7 @@ use crate::oauth::{
     escape_html_attr, hash_token, sanitize_relative_return_to, timing_safe_equal_str,
     verify_dashboard_session_token, verify_google_oauth_state_token,
 };
+use crate::principal::{ADMIN_EMAIL, OwnerMarker};
 use crate::services::db::{NewPersonalToken, PersonalTokenRow};
 use crate::services::telegram_bot::{SendTelegramOptions, send_telegram_message};
 use crate::services::vault::{
@@ -858,15 +859,36 @@ async fn dashboard_google_oauth_start(
     (jar, Redirect::to(&auth_url)).into_response()
 }
 
-fn decode_jwt_email_unverified(id_token: &str) -> Option<String> {
+/// Payload of a JWT, without signature verification.
+fn decode_jwt_claims(jwt: &str) -> Option<serde_json::Value> {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let payload_b64 = id_token.split('.').nth(1)?;
-    let raw = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
-    let val: serde_json::Value = serde_json::from_slice(&raw).ok()?;
-    val.get("email")
-        .and_then(|v| v.as_str())
+    let raw = URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1)?).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+fn is_true(value: Option<&serde_json::Value>) -> bool {
+    value.is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"))
+}
+
+/// (email, dashboard session) for a direct Google login.
+/// Only pass an ID token received straight from Google's token endpoint over TLS:
+/// its signature is not checked here.
+pub fn google_login_session(
+    id_token: &str,
+    env: &EnvConfig,
+) -> Result<(String, String), &'static str> {
+    let claims = decode_jwt_claims(id_token).unwrap_or_default();
+    let email = claims["email"]
+        .as_str()
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty())
+        .ok_or("Email address was not returned by your Google account.")?;
+    if !is_true(claims.get("email_verified")) {
+        return Err("Your Google email address is not verified.");
+    }
+    let owner = env.is_owner_email(&email).then_some(OwnerMarker::Email);
+    let token = create_dashboard_session_token(&email, "user", owner, &env.mcp_secret_token);
+    Ok((email, token))
 }
 
 async fn dashboard_google_oauth_callback(
@@ -1001,6 +1023,18 @@ async fn dashboard_google_oauth_callback(
             .into_response();
     };
 
+    let session_token = match google_login_session(&id_token, &state.env) {
+        Ok((_, token)) => token,
+        Err(msg) => {
+            return (
+                StatusCode::FORBIDDEN,
+                clean_jar,
+                Html(render_auth_page(&google_url, false, Some(msg), None)),
+            )
+                .into_response();
+        }
+    };
+
     // 2. Register/sign-in user in Supabase Auth via id_token
     let api_key = if state.env.supabase_anon_key.is_empty() {
         &state.env.supabase_service_role_key
@@ -1011,7 +1045,7 @@ async fn dashboard_google_oauth_callback(
         "{}/auth/v1/token?grant_type=id_token",
         state.env.supabase_url.trim_end_matches('/')
     );
-    let supa_res = state
+    let _ = state
         .http
         .post(&supa_url)
         .header("apikey", api_key)
@@ -1024,36 +1058,6 @@ async fn dashboard_google_oauth_callback(
         .send()
         .await;
 
-    let mut verified_email: Option<String> = None;
-    if let Ok(resp) = supa_res {
-        if resp.status().is_success() {
-            if let Ok(val) = resp.json::<serde_json::Value>().await {
-                verified_email = val
-                    .get("user")
-                    .and_then(|u| u.get("email"))
-                    .and_then(|e| e.as_str())
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty());
-            }
-        }
-    }
-
-    let email = verified_email.or_else(|| decode_jwt_email_unverified(&id_token));
-    let Some(email) = email else {
-        return (
-            StatusCode::BAD_REQUEST,
-            clean_jar,
-            Html(render_auth_page(
-                &google_url,
-                false,
-                Some("Email address was not returned by your Google account."),
-                None,
-            )),
-        )
-            .into_response();
-    };
-
-    let session_token = create_dashboard_session_token(&email, "user", &state.env.mcp_secret_token);
     let jar = clean_jar.add(build_cookie(
         DASH_SESSION_COOKIE,
         session_token,
@@ -1063,6 +1067,25 @@ async fn dashboard_google_oauth_callback(
     let dest = sanitize_relative_return_to(return_to.as_deref())
         .unwrap_or_else(|| "/dashboard".to_string());
     (jar, Redirect::to(&dest)).into_response()
+}
+
+/// `user` is Supabase's answer for `access_token`. Rejects email/password sessions
+/// and accounts without a verified Google identity for this address.
+fn is_verified_google_login(user: &serde_json::Value, email: &str, access_token: &str) -> bool {
+    let used_password = decode_jwt_claims(access_token)
+        .and_then(|c| c["amr"].as_array().cloned())
+        .is_some_and(|amr| amr.iter().any(|m| m["method"] == "password"));
+    let verified_identity = user["identities"].as_array().is_some_and(|ids| {
+        ids.iter().any(|id| {
+            let data = &id["identity_data"];
+            id["provider"] == "google"
+                && data["email"]
+                    .as_str()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(email))
+                && is_true(data.get("email_verified"))
+        })
+    });
+    verified_identity && !used_password
 }
 
 async fn dashboard_auth_callback(
@@ -1129,12 +1152,8 @@ async fn dashboard_auth_callback(
             .into_response();
     }
 
-    #[derive(serde::Deserialize)]
-    struct SupaUser {
-        email: Option<String>,
-    }
-    let user_data: SupaUser = resp.json().await.unwrap_or(SupaUser { email: None });
-    let email = user_data.email.unwrap_or_default().trim().to_lowercase();
+    let user_data: serde_json::Value = resp.json().await.unwrap_or_default();
+    let email = user_data["email"].as_str().unwrap_or_default().trim().to_lowercase();
     if email.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -1148,7 +1167,21 @@ async fn dashboard_auth_callback(
             .into_response();
     }
 
-    let token = create_dashboard_session_token(&email, "user", &state.env.mcp_secret_token);
+    if !is_verified_google_login(&user_data, &email, access_token) {
+        return (
+            StatusCode::FORBIDDEN,
+            Html(render_auth_page(
+                &google_url,
+                false,
+                Some("A Google account with a verified email address is required."),
+                None,
+            )),
+        )
+            .into_response();
+    }
+
+    // Never an owner grant: that needs the direct Google flow or the passkey.
+    let token = create_dashboard_session_token(&email, "user", None, &state.env.mcp_secret_token);
     let jar = jar.add(build_cookie(DASH_SESSION_COOKIE, token, &state.env, 7 * 86400));
     (jar, Redirect::to("/dashboard")).into_response()
 }
@@ -1169,11 +1202,16 @@ async fn dashboard_auth_login(
 
     if !password.is_empty() && timing_safe_equal_str(&password, &state.env.mcp_secret_token) {
         let sub = if email.is_empty() {
-            "admin@mcp.nour.web.id"
+            ADMIN_EMAIL
         } else {
             &email
         };
-        let token = create_dashboard_session_token(sub, "admin", &state.env.mcp_secret_token);
+        let token = create_dashboard_session_token(
+            sub,
+            "admin",
+            Some(OwnerMarker::Secret),
+            &state.env.mcp_secret_token,
+        );
         let jar = jar.add(build_cookie(DASH_SESSION_COOKIE, token, &state.env, 7 * 86400));
         return (jar, Redirect::to("/dashboard")).into_response();
     }
@@ -1185,6 +1223,19 @@ async fn dashboard_auth_login(
                 &google_url,
                 false,
                 Some("Email and password are required."),
+                None,
+            )),
+        )
+            .into_response();
+    }
+
+    if state.env.is_reserved_email(&email) {
+        return (
+            StatusCode::FORBIDDEN,
+            Html(render_auth_page(
+                &google_url,
+                false,
+                Some("Invalid email or password."),
                 None,
             )),
         )
@@ -1230,7 +1281,7 @@ async fn dashboard_auth_login(
             .into_response();
     }
 
-    let token = create_dashboard_session_token(&email, "user", &state.env.mcp_secret_token);
+    let token = create_dashboard_session_token(&email, "user", None, &state.env.mcp_secret_token);
     let jar = jar.add(build_cookie(DASH_SESSION_COOKIE, token, &state.env, 7 * 86400));
     (jar, Redirect::to("/dashboard")).into_response()
 }
@@ -1257,6 +1308,14 @@ async fn dashboard_auth_register(
                 Some("Valid email and password (minimum 6 characters) are required."),
                 None,
             )),
+        )
+            .into_response();
+    }
+
+    if state.env.is_reserved_email(&email) {
+        return (
+            StatusCode::FORBIDDEN,
+            Html(render_auth_page(&google_url, false, Some("Registration failed"), None)),
         )
             .into_response();
     }
@@ -1343,11 +1402,19 @@ async fn dashboard_config_save(
     };
 
     let input = parse_form_or_json(&headers, &body);
-    let existing = get_user_vault_config(state.db.as_ref(), Some(&session.email), &state.env)
+    // An unreadable vault is not an empty one: saving over it would destroy secrets.
+    let existing = match get_user_vault_config(state.db.as_ref(), Some(&session.email), &state.env)
         .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    {
+        Ok(cfg) => cfg.unwrap_or_default(),
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("Settings not saved: {e}") })),
+            )
+                .into_response();
+        }
+    };
 
     let new_tg_token = input
         .get("telegram_bot_token")
@@ -1534,7 +1601,7 @@ async fn dashboard_tokens_create(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "default-token".to_string());
 
-    let raw_token = create_personal_access_token(&session.email, &state.env.mcp_secret_token);
+    let raw_token = create_personal_access_token(&session.email, session.owner, &state.env.mcp_secret_token);
     let prefix: String = raw_token.chars().take(12).collect();
 
     let record = match state

@@ -9,6 +9,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::services::security::{FetchError, FetchRequest, SafeFetcher, read_text_limited};
 use crate::services::vault::get_user_vault_config;
 use crate::state::AppState;
 use crate::tools::ToolCallResult;
@@ -256,30 +257,31 @@ pub async fn query_curated_tech_feed(state: &AppState, args: &Value) -> ToolCall
     ToolCallResult::text(payload)
 }
 
-async fn extract_with_readability(
-    client: &reqwest::Client,
-    url: &str,
-) -> Result<Option<(String, String)>, String> {
-    let res = client
-        .get(url)
-        .header("User-Agent", "Mozilla/5.0 (compatible; PersonalMcpHub/1.0)")
-        .header("Accept", "text/html,application/xhtml+xml")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+/// Size cap for pages and feeds fetched from user-supplied URLs.
+const MAX_DOCUMENT_BYTES: usize = 5 * 1024 * 1024;
 
-    if !res.status().is_success() {
+async fn extract_with_readability(
+    fetcher: &SafeFetcher,
+    url: &str,
+) -> Result<Option<(String, String)>, FetchError> {
+    let mut request = FetchRequest::get(url)
+        .header("user-agent", "Mozilla/5.0 (compatible; PersonalMcpHub/1.0)")
+        .header("accept", "text/html,application/xhtml+xml");
+    request.timeout = Duration::from_secs(15);
+    request.max_body = MAX_DOCUMENT_BYTES;
+    let res = fetcher.fetch(request).await?;
+
+    if !res.status.is_success() {
         return Ok(None);
     }
 
     let content_type = res
-        .headers()
+        .headers
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let body = res.text().await.map_err(|e| e.to_string())?;
+    let body = res.into_text()?;
 
     if !content_type.contains("html") {
         return Ok(Some((url.to_string(), body)));
@@ -302,11 +304,12 @@ async fn extract_with_readability(
         Some((title, md))
     })
     .await
-    .map_err(|e| e.to_string())?;
+    .unwrap_or(None);
 
     Ok(parsed)
 }
 
+/// `url` must already have passed the guard.
 async fn extract_with_jina_reader(client: &reqwest::Client, url: &str) -> Result<String, String> {
     let jina_url = format!("https://r.jina.ai/{url}");
     let res = client
@@ -320,14 +323,23 @@ async fn extract_with_jina_reader(client: &reqwest::Client, url: &str) -> Result
     if !res.status().is_success() {
         return Err(format!("Jina Reader fallback failed with HTTP {}", res.status().as_u16()));
     }
-    res.text().await.map_err(|e| e.to_string())
+    read_text_limited(res, MAX_DOCUMENT_BYTES).await
 }
 
 pub async fn fetch_clean_web(state: &AppState, args: &Value) -> ToolCallResult {
+    fetch_clean_web_with(&SafeFetcher::public(), state, args).await
+}
+
+#[doc(hidden)]
+pub async fn fetch_clean_web_with(
+    fetcher: &SafeFetcher,
+    state: &AppState,
+    args: &Value,
+) -> ToolCallResult {
     let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
-    if url.is_empty() || url::Url::parse(url).is_err() {
+    let Ok(parsed_url) = url::Url::parse(url) else {
         return ToolCallResult::error("Validasi gagal: url harus berupa URL yang valid.");
-    }
+    };
     let max_chars = args
         .get("max_chars")
         .and_then(|v| v.as_u64())
@@ -343,14 +355,20 @@ pub async fn fetch_clean_web(state: &AppState, args: &Value) -> ToolCallResult {
     let mut title = url.to_string();
     let mut markdown = String::new();
 
-    if let Ok(Some((t, md))) = extract_with_readability(&state.http, url).await {
-        title = t;
-        markdown = md;
+    match extract_with_readability(fetcher, url).await {
+        Ok(Some((t, md))) => {
+            title = t;
+            markdown = md;
+        }
+        // A refused destination is never handed to the fallback reader.
+        Err(e) if e.is_rejected_destination() => return ToolCallResult::error(e.to_string()),
+        _ => {}
     }
 
     if markdown.is_empty() {
         extractor = "jina-reader";
-        match extract_with_jina_reader(&state.http, url).await {
+        // Send the normalized form that was validated, not the raw input.
+        match extract_with_jina_reader(&state.http, parsed_url.as_str()).await {
             Ok(md) => markdown = md,
             Err(e) => return ToolCallResult::error(e),
         }
@@ -375,7 +393,7 @@ pub async fn fetch_clean_web(state: &AppState, args: &Value) -> ToolCallResult {
     ToolCallResult::text(output)
 }
 
-pub async fn check_news_history(state: &AppState, args: &Value) -> ToolCallResult {
+pub async fn check_news_history(state: &AppState, owner_id: &str, args: &Value) -> ToolCallResult {
     let days = args
         .get("days")
         .and_then(|v| v.as_i64())
@@ -383,7 +401,7 @@ pub async fn check_news_history(state: &AppState, args: &Value) -> ToolCallResul
         .clamp(1, 30);
     let keyword = args.get("keyword").and_then(|v| v.as_str());
 
-    match state.db.query_news_history(days, keyword).await {
+    match state.db.query_news_history(owner_id, days, keyword).await {
         Ok(rows) => ToolCallResult::json_pretty(&serde_json::json!({
             "days": days,
             "keyword": keyword,
@@ -475,6 +493,15 @@ pub fn parse_rss_or_atom(xml: &str, source_url: &str, limit: usize) -> Vec<FeedI
 }
 
 pub async fn fetch_rss_feed(state: &AppState, args: &Value) -> ToolCallResult {
+    fetch_rss_feed_with(&SafeFetcher::public(), state, args).await
+}
+
+#[doc(hidden)]
+pub async fn fetch_rss_feed_with(
+    fetcher: &SafeFetcher,
+    state: &AppState,
+    args: &Value,
+) -> ToolCallResult {
     let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
     if url.is_empty() || url::Url::parse(url).is_err() {
         return ToolCallResult::error("Validasi gagal: url harus berupa URL RSS/Atom yang valid.");
@@ -490,23 +517,22 @@ pub async fn fetch_rss_feed(state: &AppState, args: &Value) -> ToolCallResult {
         return ToolCallResult::text(cached);
     }
 
-    let res = match state
-        .http
-        .get(url)
-        .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml")
-        .timeout(Duration::from_secs(12))
-        .send()
-        .await
-    {
+    let mut request = FetchRequest::get(url).header(
+        "accept",
+        "application/rss+xml, application/atom+xml, application/xml, text/xml",
+    );
+    request.timeout = Duration::from_secs(12);
+    request.max_body = MAX_DOCUMENT_BYTES;
+    let res = match fetcher.fetch(request).await {
         Ok(r) => r,
         Err(e) => return ToolCallResult::error(format!("Gagal mengambil RSS feed: {e}")),
     };
 
-    if !res.status().is_success() {
-        return ToolCallResult::error(format!("RSS feed HTTP {}", res.status().as_u16()));
+    if !res.status.is_success() {
+        return ToolCallResult::error(format!("RSS feed HTTP {}", res.status.as_u16()));
     }
 
-    let xml = match res.text().await {
+    let xml = match res.into_text() {
         Ok(t) => t,
         Err(e) => return ToolCallResult::error(format!("Gagal membaca body RSS: {e}")),
     };
@@ -528,6 +554,19 @@ pub async fn fetch_rss_feed(state: &AppState, args: &Value) -> ToolCallResult {
     ToolCallResult::text(payload)
 }
 
+/// "." and ".." survive percent-encoding and would rewrite a fixed-host path.
+fn is_dot_segment(value: &str) -> bool {
+    value == "." || value == ".."
+}
+
+fn is_github_name(value: &str) -> bool {
+    !value.is_empty()
+        && !is_dot_segment(value)
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 pub fn parse_github_repo_slug(input: &str) -> Option<(String, String)> {
     let trimmed = input.trim().trim_end_matches(".git").trim_end_matches('/');
     if trimmed.is_empty() {
@@ -538,7 +577,7 @@ pub fn parse_github_repo_slug(input: &str) -> Option<(String, String)> {
             let mut segs = u.path_segments()?;
             let owner = segs.next()?.trim();
             let repo = segs.next()?.trim();
-            if !owner.is_empty() && !repo.is_empty() {
+            if is_github_name(owner) && is_github_name(repo) {
                 return Some((owner.to_string(), repo.to_string()));
             }
         }
@@ -547,7 +586,7 @@ pub fn parse_github_repo_slug(input: &str) -> Option<(String, String)> {
     let (owner, repo) = trimmed.split_once('/')?;
     let owner = owner.trim();
     let repo = repo.trim();
-    if owner.is_empty() || repo.is_empty() || repo.contains('/') {
+    if !is_github_name(owner) || !is_github_name(repo) {
         return None;
     }
     Some((owner.to_string(), repo.to_string()))
@@ -774,6 +813,9 @@ pub async fn check_package_registry(state: &AppState, args: &Value) -> ToolCallR
     if package.is_empty() {
         return ToolCallResult::error("Validasi gagal: package wajib diisi.");
     }
+    if is_dot_segment(package) {
+        return ToolCallResult::error("Validasi gagal: nama package tidak valid.");
+    }
     if !matches!(ecosystem.as_str(), "npm" | "crates" | "pypi") {
         return ToolCallResult::error(
             "Validasi gagal: ecosystem harus salah satu dari 'npm', 'crates', atau 'pypi'.",
@@ -867,6 +909,9 @@ pub async fn fetch_wikipedia_summary(state: &AppState, args: &Value) -> ToolCall
     if title.is_empty() {
         return ToolCallResult::error("Validasi gagal: title wajib diisi.");
     }
+    if is_dot_segment(title) {
+        return ToolCallResult::error("Validasi gagal: title tidak valid.");
+    }
     let lang = match args.get("lang").and_then(|v| v.as_str()).unwrap_or("en") {
         "id" => "id",
         _ => "en",
@@ -941,6 +986,9 @@ pub async fn check_package_vulnerabilities(state: &AppState, args: &Value) -> To
         .filter(|s| !s.is_empty());
 
     if let Some(id) = cve_id {
+        if is_dot_segment(id) {
+            return ToolCallResult::error("Validasi gagal: cve_id tidak valid.");
+        }
         let cache_key = format!("osv:id:{id}");
         if let Some(cached) = state.cache.get(&cache_key) {
             return ToolCallResult::text(cached);

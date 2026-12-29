@@ -3,11 +3,68 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::principal::{AccessLevel, Principal};
 use crate::services::telegram_bot::{SendTelegramOptions, escape_html, send_telegram_message};
 use crate::state::AppState;
 use crate::tools::ToolCallResult;
+use crate::tools::telegram::resolve_user_telegram_credentials;
 
-pub async fn save_project_blueprint(state: &AppState, args: &Value) -> ToolCallResult {
+const LOGIN_REQUIRED: &str = "Silakan login terlebih dahulu.";
+
+/// Bot token and chat ID for blueprint notifications. `Ok(None)` means the hub
+/// owner's bot from env, which only the Owner may use.
+pub async fn blueprint_telegram_target(
+    state: &AppState,
+    principal: &Principal,
+) -> Result<Option<(String, String)>, String> {
+    match resolve_user_telegram_credentials(state, principal.vault_id()).await {
+        Ok(creds) => Ok(Some(creds)),
+        Err(_) if principal.level() == AccessLevel::Owner => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+async fn notify_blueprint(
+    state: &AppState,
+    principal: &Principal,
+    title: &str,
+    body_html: &str,
+) -> Result<(), String> {
+    let target = blueprint_telegram_target(state, principal).await?;
+    let (bot_token, chat_id) = match &target {
+        Some((token, chat)) => (Some(token.as_str()), Some(chat.as_str())),
+        None => (None, None),
+    };
+    let options = SendTelegramOptions {
+        title: Some(title),
+        body_html,
+        disable_preview: true,
+        chat_id,
+        bot_token,
+    };
+    match send_telegram_message(&state.http, &state.env, options).await {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            // Request errors contain the API URL, which embeds the bot token.
+            let token = bot_token.unwrap_or(&state.env.telegram_bot_token);
+            Err(if token.is_empty() {
+                e
+            } else {
+                e.replace(token, "[token]")
+            })
+        }
+    }
+}
+
+pub async fn save_project_blueprint(
+    state: &AppState,
+    principal: &Principal,
+    args: &Value,
+) -> ToolCallResult {
+    let Some(owner_id) = principal.owner_id() else {
+        return ToolCallResult::error(LOGIN_REQUIRED);
+    };
+
     static SLUG_RE: OnceLock<Regex> = OnceLock::new();
     let slug_re = SLUG_RE.get_or_init(|| Regex::new(r"^[a-z0-9-]+$").unwrap());
 
@@ -40,21 +97,23 @@ pub async fn save_project_blueprint(state: &AppState, args: &Value) -> ToolCallR
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
 
-    let version = match state.db.get_next_blueprint_version(slug).await {
+    let version = match state.db.get_next_blueprint_version(owner_id, slug).await {
         Ok(v) => v,
         Err(e) => return ToolCallResult::error(e),
     };
 
     let saved = match state
         .db
-        .insert_project_blueprint(slug, version, title, markdown_content)
+        .insert_project_blueprint(owner_id, slug, version, title, markdown_content)
         .await
     {
         Ok(s) => s,
         Err(e) => return ToolCallResult::error(e),
     };
 
+    // The blueprint is already saved: a notification problem is reported, not raised.
     let mut telegram_notified = false;
+    let mut telegram_reason = None;
     if notify_telegram {
         let body_html = format!(
             "Slug: <code>{}</code>\nVersi: <b>v{}</b>\nID: <code>{}</code>",
@@ -62,35 +121,35 @@ pub async fn save_project_blueprint(state: &AppState, args: &Value) -> ToolCallR
             version,
             saved.id
         );
-        if let Err(e) = send_telegram_message(
-            &state.http,
-            &state.env,
-            SendTelegramOptions {
-                title: Some(&format!("Blueprint Tersimpan: {title}")),
-                body_html: &body_html,
-                disable_preview: true,
-                chat_id: None,
-                bot_token: None,
-            },
-        )
-        .await
-        {
-            return ToolCallResult::error(e);
+        let heading = format!("Blueprint Tersimpan: {title}");
+        match notify_blueprint(state, principal, &heading, &body_html).await {
+            Ok(()) => telegram_notified = true,
+            Err(e) => telegram_reason = Some(e),
         }
-        telegram_notified = true;
     }
 
-    ToolCallResult::json_pretty(&serde_json::json!({
+    let mut result = serde_json::json!({
         "id": saved.id,
         "slug": saved.slug,
         "version": saved.version,
         "title": saved.title,
         "created_at": saved.created_at,
         "telegram_notified": telegram_notified,
-    }))
+    });
+    if let Some(reason) = telegram_reason {
+        result["telegram_reason"] = reason.into();
+    }
+    ToolCallResult::json_pretty(&result)
 }
 
-pub async fn list_project_blueprints(state: &AppState, args: &Value) -> ToolCallResult {
+pub async fn list_project_blueprints(
+    state: &AppState,
+    principal: &Principal,
+    args: &Value,
+) -> ToolCallResult {
+    let Some(owner_id) = principal.owner_id() else {
+        return ToolCallResult::error(LOGIN_REQUIRED);
+    };
     let slug = args
         .get("slug")
         .and_then(|v| v.as_str())
@@ -102,7 +161,7 @@ pub async fn list_project_blueprints(state: &AppState, args: &Value) -> ToolCall
         .unwrap_or(20)
         .clamp(1, 50) as usize;
 
-    match state.db.list_project_blueprints(slug, limit).await {
+    match state.db.list_project_blueprints(owner_id, slug, limit).await {
         Ok(items) => ToolCallResult::json_pretty(&serde_json::json!({
             "count": items.len(),
             "items": items,
@@ -111,7 +170,14 @@ pub async fn list_project_blueprints(state: &AppState, args: &Value) -> ToolCall
     }
 }
 
-pub async fn read_project_blueprint(state: &AppState, args: &Value) -> ToolCallResult {
+pub async fn read_project_blueprint(
+    state: &AppState,
+    principal: &Principal,
+    args: &Value,
+) -> ToolCallResult {
+    let Some(owner_id) = principal.owner_id() else {
+        return ToolCallResult::error(LOGIN_REQUIRED);
+    };
     let slug = args.get("slug").and_then(|v| v.as_str()).unwrap_or("").trim();
     if slug.is_empty() {
         return ToolCallResult::error("Validasi gagal: slug wajib diisi.");
@@ -121,7 +187,7 @@ pub async fn read_project_blueprint(state: &AppState, args: &Value) -> ToolCallR
         .and_then(|v| v.as_i64())
         .map(|v| v as i32);
 
-    match state.db.get_project_blueprint(slug, version).await {
+    match state.db.get_project_blueprint(owner_id, slug, version).await {
         Ok(Some(bp)) => ToolCallResult::json_pretty(&serde_json::json!({
             "id": bp.id,
             "slug": bp.slug,

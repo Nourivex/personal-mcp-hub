@@ -175,7 +175,7 @@ async fn call_telegram_api_json<T: for<'de> Deserialize<'de>>(
                 let data: TelegramApiResp<T> = resp
                     .json()
                     .await
-                    .map_err(|e| format!("Telegram response parse error: {e}"))?;
+                    .map_err(|e| format!("Telegram response parse error: {}", e.without_url()))?;
                 if !data.ok || data.result.is_none() {
                     return Err(format!(
                         "Telegram API returned ok=false: {}",
@@ -185,7 +185,8 @@ async fn call_telegram_api_json<T: for<'de> Deserialize<'de>>(
                 return Ok(data.result.unwrap());
             }
             Err(e) => {
-                last_err = e.to_string();
+                // The URL embeds the bot token.
+                last_err = e.without_url().to_string();
                 if attempt >= TELEGRAM_MAX_RETRIES {
                     return Err(last_err);
                 }
@@ -246,7 +247,7 @@ async fn call_telegram_api_multipart<T: for<'de> Deserialize<'de>>(
                 let data: TelegramApiResp<T> = resp
                     .json()
                     .await
-                    .map_err(|e| format!("Telegram response parse error: {e}"))?;
+                    .map_err(|e| format!("Telegram response parse error: {}", e.without_url()))?;
                 if !data.ok || data.result.is_none() {
                     return Err(format!(
                         "Telegram API returned ok=false: {}",
@@ -256,7 +257,8 @@ async fn call_telegram_api_multipart<T: for<'de> Deserialize<'de>>(
                 return Ok(data.result.unwrap());
             }
             Err(e) => {
-                last_err = e.to_string();
+                // The URL embeds the bot token.
+                last_err = e.without_url().to_string();
                 if attempt >= TELEGRAM_MAX_RETRIES {
                     return Err(last_err);
                 }

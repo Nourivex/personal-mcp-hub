@@ -2,17 +2,27 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use reqwest::header::HeaderValue;
 use rustls_pki_types::ServerName;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+use url::Url;
 use x509_parser::prelude::*;
 
+use crate::services::security::{
+    FetchError, FetchRequest, SafeFetcher, redirect_target,
+};
 use crate::services::vault::get_user_vault_config;
 use crate::state::AppState;
 use crate::tools::ToolCallResult;
+
+/// Each target opens its own connections, and guests can call this tool.
+const MAX_HEALTH_TARGETS: usize = 20;
+const MAX_WEBHOOK_RESPONSE_BYTES: usize = 1024 * 1024;
+const EXPAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize)]
 struct SslInfo {
@@ -34,17 +44,31 @@ struct HealthCheckResult {
     error: Option<String>,
 }
 
-async fn check_ssl_certificate(hostname: &str, port: u16) -> SslInfo {
+/// `None` when the host is refused by the guard.
+async fn check_ssl_certificate(fetcher: &SafeFetcher, url: &Url) -> Option<SslInfo> {
+    let failed = |error: String| SslInfo {
+        valid: false,
+        expires_at: None,
+        days_remaining: None,
+        error: Some(error),
+    };
+    // Connect to the validated addresses only, never to the name again.
+    let addrs = match fetcher.resolve_checked(url).await {
+        Ok(addrs) => addrs,
+        Err(FetchError::Blocked(_)) => return None,
+        Err(e) => return Some(failed(e.to_string())),
+    };
+    // IPv6 literals keep their brackets in `host_str`, which SNI does not accept.
+    let hostname = url
+        .host_str()
+        .unwrap_or("")
+        .trim_start_matches('[')
+        .trim_end_matches(']');
     let mut root_store = RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
     let Ok(builder) = ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions() else {
-        return SslInfo {
-            valid: false,
-            expires_at: None,
-            days_remaining: None,
-            error: Some("TLS provider init error".to_string()),
-        };
+        return Some(failed("TLS provider init error".to_string()));
     };
     let config = builder
         .with_root_certificates(root_store)
@@ -52,17 +76,11 @@ async fn check_ssl_certificate(hostname: &str, port: u16) -> SslInfo {
     let connector = TlsConnector::from(Arc::new(config));
 
     let Ok(server_name) = ServerName::try_from(hostname.to_string()) else {
-        return SslInfo {
-            valid: false,
-            expires_at: None,
-            days_remaining: None,
-            error: Some("Invalid server name".to_string()),
-        };
+        return Some(failed("Invalid server name".to_string()));
     };
 
-    let addr = format!("{hostname}:{port}");
     let connect_fut = async {
-        let tcp = TcpStream::connect(&addr)
+        let tcp = TcpStream::connect(addrs.as_slice())
             .await
             .map_err(|e| e.to_string())?;
         let tls = connector
@@ -90,38 +108,23 @@ async fn check_ssl_certificate(hostname: &str, port: u16) -> SslInfo {
         })
     };
 
-    match tokio::time::timeout(Duration::from_secs(5), connect_fut).await {
+    Some(match tokio::time::timeout(Duration::from_secs(5), connect_fut).await {
         Ok(Ok(info)) => info,
-        Ok(Err(e)) => SslInfo {
-            valid: false,
-            expires_at: None,
-            days_remaining: None,
-            error: Some(e),
-        },
-        Err(_) => SslInfo {
-            valid: false,
-            expires_at: None,
-            days_remaining: None,
-            error: Some("TLS timeout".to_string()),
-        },
-    }
+        Ok(Err(e)) => failed(e),
+        Err(_) => failed("TLS timeout".to_string()),
+    })
 }
 
-async fn check_single_target(client: &reqwest::Client, target_url: &str) -> HealthCheckResult {
+async fn check_single_target(fetcher: &SafeFetcher, target_url: &str) -> HealthCheckResult {
     let start = Instant::now();
     let mut status_code = None;
     let mut ok = false;
     let mut error_msg = None;
 
-    match client
-        .get(target_url)
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await
-    {
+    match fetcher.fetch(FetchRequest::get(target_url)).await {
         Ok(res) => {
-            status_code = Some(res.status().as_u16());
-            ok = res.status().is_success();
+            status_code = Some(res.status.as_u16());
+            ok = res.status.is_success();
         }
         Err(e) => {
             error_msg = Some(e.to_string());
@@ -129,19 +132,13 @@ async fn check_single_target(client: &reqwest::Client, target_url: &str) -> Heal
     }
 
     let latency_ms = start.elapsed().as_millis();
-    let ssl = if let Ok(parsed) = url::Url::parse(target_url) {
-        if parsed.scheme() == "https" {
-            if let Some(host) = parsed.host_str() {
-                let port = parsed.port().unwrap_or(443);
-                Some(check_ssl_certificate(host, port).await)
-            } else {
-                None
-            }
-        } else {
-            None
+    // Checked independently of the request above: the original host may be fine
+    // even when one of its redirects is refused.
+    let ssl = match Url::parse(target_url.trim()) {
+        Ok(parsed) if parsed.scheme() == "https" => {
+            check_ssl_certificate(fetcher, &parsed).await
         }
-    } else {
-        None
+        _ => None,
     };
 
     HealthCheckResult {
@@ -192,7 +189,22 @@ pub async fn check_services_health(
     user_id: Option<&str>,
     args: &Value,
 ) -> ToolCallResult {
+    check_services_health_with(&SafeFetcher::public(), state, user_id, args).await
+}
+
+#[doc(hidden)]
+pub async fn check_services_health_with(
+    fetcher: &SafeFetcher,
+    state: &AppState,
+    user_id: Option<&str>,
+    args: &Value,
+) -> ToolCallResult {
     let mut urls = parse_targets_arg(args);
+    if urls.len() > MAX_HEALTH_TARGETS {
+        return ToolCallResult::error(format!(
+            "Validasi gagal: maksimal {MAX_HEALTH_TARGETS} target per panggilan."
+        ));
+    }
 
     if urls.is_empty() && user_id.is_some() {
         if let Ok(Some(cfg)) =
@@ -215,8 +227,8 @@ pub async fn check_services_health(
 
     let mut join_set = tokio::task::JoinSet::new();
     for u in urls {
-        let client = state.http.clone();
-        join_set.spawn(async move { check_single_target(&client, &u).await });
+        let fetcher = fetcher.clone();
+        join_set.spawn(async move { check_single_target(&fetcher, &u).await });
     }
     let mut results = Vec::new();
     while let Some(res) = join_set.join_next().await {
@@ -272,8 +284,25 @@ pub async fn trigger_n8n_webhook(
             state.env.public_base_url
         ));
     };
+    let secret = cfg
+        .as_ref()
+        .and_then(|c| c.n8n_webhook_secret.as_deref())
+        .filter(|s| !s.is_empty());
 
-    let clean_path = webhook_path.trim_start_matches('/');
+    post_n8n_webhook(&SafeFetcher::public(), &base_url, webhook_path, secret, &payload).await
+}
+
+/// POST to the user's n8n. The secret only ever reaches the origin of `base_url`.
+#[doc(hidden)]
+pub async fn post_n8n_webhook(
+    fetcher: &SafeFetcher,
+    base_url: &str,
+    webhook_path: &str,
+    secret: Option<&str>,
+    payload: &Value,
+) -> ToolCallResult {
+    let base_url = base_url.trim().trim_end_matches('/');
+    let clean_path = webhook_path.trim().trim_start_matches('/');
     let target_url = if clean_path.starts_with("http://") || clean_path.starts_with("https://") {
         clean_path.to_string()
     } else if clean_path.starts_with("webhook/") {
@@ -282,28 +311,43 @@ pub async fn trigger_n8n_webhook(
         format!("{base_url}/webhook/{clean_path}")
     };
 
-    let mut req = state
-        .http
-        .post(&target_url)
-        .timeout(Duration::from_secs(15))
-        .json(&payload);
-
-    if let Some(sec) = cfg
-        .as_ref()
-        .and_then(|c| c.n8n_webhook_secret.as_ref())
-        .filter(|s| !s.is_empty())
-    {
-        req = req.header("X-Webhook-Secret", sec);
+    let (Ok(base), Ok(target)) = (Url::parse(base_url), Url::parse(&target_url)) else {
+        return ToolCallResult::error(
+            "Validasi gagal: N8N_WEBHOOK_BASE_URL atau webhook_path bukan URL yang valid.",
+        );
+    };
+    if base.origin() != target.origin() {
+        return ToolCallResult::error(
+            "Akses ditolak: webhook_path berupa URL penuh harus memakai origin yang sama dengan N8N_WEBHOOK_BASE_URL.",
+        );
     }
 
-    let res = match req.send().await {
+    let mut request =
+        FetchRequest::get(target_url.as_str()).header("content-type", "application/json");
+    request.method = reqwest::Method::POST;
+    request.body = Some(payload.to_string().into_bytes());
+    request.timeout = Duration::from_secs(15);
+    request.max_redirects = 0;
+    request.max_body = MAX_WEBHOOK_RESPONSE_BYTES;
+    if let Some(secret) = secret {
+        let Ok(mut value) = HeaderValue::from_str(secret) else {
+            return ToolCallResult::error(
+                "Validasi gagal: secret webhook n8n mengandung karakter yang tidak valid.",
+            );
+        };
+        value.set_sensitive(true);
+        request.headers.insert("x-webhook-secret", value);
+    }
+
+    let res = match fetcher.fetch(request).await {
         Ok(r) => r,
         Err(e) => return ToolCallResult::error(e.to_string()),
     };
 
-    let status_code = res.status().as_u16();
-    let ok = res.status().is_success();
-    let response_text = res.text().await.unwrap_or_default();
+    let status_code = res.status.as_u16();
+    let ok = res.status.is_success();
+    // The webhook already ran, so an unreadable body must not look like a failed call.
+    let response_text = res.into_text().unwrap_or_else(|e| e.to_string());
     let parsed_body: Value = serde_json::from_str(&response_text)
         .unwrap_or_else(|_| Value::String(response_text));
 
@@ -315,30 +359,29 @@ pub async fn trigger_n8n_webhook(
     }))
 }
 
-pub async fn inspect_web_headers(state: &AppState, args: &Value) -> ToolCallResult {
+pub async fn inspect_web_headers(_state: &AppState, args: &Value) -> ToolCallResult {
+    inspect_web_headers_with(&SafeFetcher::public(), args).await
+}
+
+#[doc(hidden)]
+pub async fn inspect_web_headers_with(fetcher: &SafeFetcher, args: &Value) -> ToolCallResult {
     let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
     if url.is_empty() || url::Url::parse(url).is_err() {
         return ToolCallResult::error("Validasi gagal: url harus berupa URL yang valid.");
     }
 
     let start = Instant::now();
-    let res = match state
-        .http
-        .get(url)
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await
-    {
+    let res = match fetcher.fetch(FetchRequest::get(url)).await {
         Ok(r) => r,
         Err(e) => return ToolCallResult::error(format!("Gagal menghubungi {url}: {e}")),
     };
 
     let latency_ms = start.elapsed().as_millis();
-    let status_code = res.status().as_u16();
-    let final_url = res.url().to_string();
+    let status_code = res.status.as_u16();
+    let final_url = res.final_url.to_string();
 
     let mut headers_map = serde_json::Map::new();
-    for (k, v) in res.headers() {
+    for (k, v) in &res.headers {
         if let Ok(val_str) = v.to_str() {
             headers_map.insert(k.as_str().to_string(), Value::String(val_str.to_string()));
         }
@@ -354,7 +397,7 @@ pub async fn inspect_web_headers(state: &AppState, args: &Value) -> ToolCallResu
     ];
     let mut security_summary = serde_json::Map::new();
     for h in security_headers {
-        security_summary.insert(h.to_string(), Value::Bool(res.headers().contains_key(h)));
+        security_summary.insert(h.to_string(), Value::Bool(res.headers.contains_key(h)));
     }
 
     ToolCallResult::json_pretty(&serde_json::json!({
@@ -455,6 +498,10 @@ pub async fn lookup_ip_info(state: &AppState, args: &Value) -> ToolCallResult {
     if ip.is_empty() {
         return ToolCallResult::error("Validasi gagal: parameter 'ip' wajib diisi.");
     }
+    // Dot segments would turn the fixed lookup path into "my own IP".
+    if ip == "." || ip == ".." {
+        return ToolCallResult::error("Validasi gagal: parameter 'ip' tidak valid.");
+    }
 
     let cache_key = format!("ipinfo:{ip}");
     if let Some(cached) = state.cache.get(&cache_key) {
@@ -551,75 +598,70 @@ pub async fn lookup_ip_info(state: &AppState, args: &Value) -> ToolCallResult {
     ToolCallResult::text(output)
 }
 
-pub async fn expand_short_url(state: &AppState, args: &Value) -> ToolCallResult {
+pub async fn expand_short_url(_state: &AppState, args: &Value) -> ToolCallResult {
+    expand_short_url_with(&SafeFetcher::public(), args).await
+}
+
+#[doc(hidden)]
+pub async fn expand_short_url_with(fetcher: &SafeFetcher, args: &Value) -> ToolCallResult {
     let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
-    if url.is_empty() || url::Url::parse(url).is_err() {
+    if url.is_empty() || Url::parse(url).is_err() {
         return ToolCallResult::error("Validasi gagal: url harus berupa URL yang valid.");
     }
 
-    let no_redirect_client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("PersonalMcpHub/1.0")
-        .build()
-        .unwrap_or_else(|_| state.http.clone());
+    match tokio::time::timeout(EXPAND_TIMEOUT, trace_redirects(fetcher, url)).await {
+        Ok(Ok((final_url, hops))) => ToolCallResult::json_pretty(&serde_json::json!({
+            "original_url": url,
+            "final_url": final_url,
+            "total_hops": hops.len(),
+            "hops": hops,
+        })),
+        Ok(Err(e)) => ToolCallResult::error(format!("Gagal menelusuri URL: {e}")),
+        Err(_) => ToolCallResult::error(format!(
+            "Gagal menelusuri URL: {}",
+            FetchError::Timeout
+        )),
+    }
+}
+
+/// Walk up to 10 redirects one request at a time so that every hop is reported.
+async fn trace_redirects(
+    fetcher: &SafeFetcher,
+    url: &str,
+) -> Result<(String, Vec<Value>), FetchError> {
+    let hop = |url: &str, method: reqwest::Method| {
+        let mut request = FetchRequest::get(url);
+        request.method = method;
+        request.timeout = Duration::from_secs(8);
+        request.max_redirects = 0;
+        fetcher.fetch(request)
+    };
 
     let mut current = url.to_string();
     let mut hops = Vec::new();
 
     for _ in 0..10 {
-        let res = match no_redirect_client
-            .head(&current)
-            .timeout(Duration::from_secs(8))
-            .send()
-            .await
-        {
+        let res = match hop(&current, reqwest::Method::HEAD).await {
             Ok(r) => r,
-            Err(_) => {
-                // Fallback to GET if HEAD fails
-                match no_redirect_client
-                    .get(&current)
-                    .timeout(Duration::from_secs(8))
-                    .send()
-                    .await
-                {
-                    Ok(r) => r,
-                    Err(e) => {
-                        return ToolCallResult::error(format!("Gagal menelusuri URL: {e}"));
-                    }
-                }
-            }
+            Err(e) if e.is_rejected_destination() => return Err(e),
+            // Fallback to GET if HEAD fails
+            Err(_) => hop(&current, reqwest::Method::GET).await?,
         };
 
-        let status = res.status().as_u16();
-        let location = res
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(String::from);
-
+        let status = res.status.as_u16();
         hops.push(serde_json::json!({
             "url": current,
             "status_code": status,
         }));
 
         if (300..400).contains(&status) {
-            if let Some(loc) = location {
-                let next_url = if let Ok(base) = url::Url::parse(&current) {
-                    base.join(&loc).map(|u| u.to_string()).unwrap_or(loc)
-                } else {
-                    loc
-                };
-                current = next_url;
+            if let Some(next) = redirect_target(&res.final_url, &res.headers) {
+                current = next.to_string();
                 continue;
             }
         }
         break;
     }
 
-    ToolCallResult::json_pretty(&serde_json::json!({
-        "original_url": url,
-        "final_url": current,
-        "total_hops": hops.len(),
-        "hops": hops,
-    }))
+    Ok((current, hops))
 }

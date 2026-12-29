@@ -32,6 +32,9 @@ pub struct EnvConfig {
     // Infrastructure & Monitoring
     pub n8n_base_url: String,
     pub monitored_urls: Vec<String>,
+
+    // Akses owner lewat direct Google login (lowercase)
+    pub owner_emails: Vec<String>,
 }
 
 impl EnvConfig {
@@ -177,6 +180,16 @@ impl EnvConfig {
             })
             .unwrap_or_default();
 
+        let owner_emails = map
+            .get("OWNER_EMAILS")
+            .map(|s| {
+                s.split(',')
+                    .map(|e| e.trim().to_lowercase())
+                    .filter(|e| !e.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
         if !errors.is_empty() {
             return Err(format!("Invalid environment configuration:\n{}", errors.join("\n")));
         }
@@ -202,7 +215,18 @@ impl EnvConfig {
             mcp_rate_limit_window_ms,
             n8n_base_url,
             monitored_urls,
+            owner_emails,
         })
+    }
+
+    pub fn is_owner_email(&self, email: &str) -> bool {
+        let email = email.trim().to_lowercase();
+        self.owner_emails.contains(&email)
+    }
+
+    /// Addresses that must never be claimed with an (unverified) email/password account.
+    pub fn is_reserved_email(&self, email: &str) -> bool {
+        email.trim().eq_ignore_ascii_case(crate::principal::ADMIN_EMAIL) || self.is_owner_email(email)
     }
 }
 

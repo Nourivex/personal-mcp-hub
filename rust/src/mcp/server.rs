@@ -1,9 +1,31 @@
 use serde_json::{Value, json};
 
+use crate::principal::{AccessLevel, Principal};
 use crate::state::AppState;
 use crate::tools::{ToolCallResult, infra, news, storage, telegram, utility};
 
-pub fn list_tools_json(is_authenticated: bool) -> Vec<Value> {
+/// Minimum level per tool. Unlisted names need Owner, so a new tool is closed by default.
+fn required_level(name: &str) -> AccessLevel {
+    match name {
+        "query_curated_tech_feed" | "fetch_clean_web" | "check_services_health"
+        | "fetch_rss_feed" | "inspect_web_headers" | "fetch_github_repo_info"
+        | "check_package_registry" | "fetch_wikipedia_summary" | "dns_lookup"
+        | "convert_currency" | "get_weather_forecast" | "fetch_youtube_info"
+        | "get_world_time" | "generate_qr_code" | "lookup_ip_info" | "expand_short_url"
+        | "check_package_vulnerabilities" => AccessLevel::Guest,
+        "check_news_history" | "trigger_n8n_webhook" | "send_telegram_digest"
+        | "send_telegram_photo" | "send_telegram_document" | "save_project_blueprint"
+        | "list_project_blueprints" | "read_project_blueprint" => AccessLevel::User,
+        _ => AccessLevel::Owner,
+    }
+}
+
+/// The single permission check behind both tools/list and tools/call.
+fn tool_permitted(principal: &Principal, name: &str) -> bool {
+    principal.level() >= required_level(name)
+}
+
+pub fn list_tools_json(principal: &Principal) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": "query_curated_tech_feed",
@@ -274,8 +296,7 @@ pub fn list_tools_json(is_authenticated: bool) -> Vec<Value> {
         }),
     ];
 
-    if is_authenticated {
-        tools.extend([
+    tools.extend([
             json!({
                 "name": "check_news_history",
                 "description": "Mengambil daftar berita atau topik yang sudah dikirim dalam N hari terakhir agar AI tidak mengirimkan informasi duplikat.",
@@ -417,18 +438,25 @@ pub fn list_tools_json(is_authenticated: bool) -> Vec<Value> {
                 }
             }),
         ]);
-    }
 
+    tools.retain(|t| tool_permitted(principal, t["name"].as_str().unwrap_or("")));
     tools
 }
 
 pub async fn call_tool(
     state: &AppState,
-    is_authenticated: bool,
-    user_id: Option<&str>,
+    principal: &Principal,
     name: &str,
     args: &Value,
 ) -> Result<ToolCallResult, (i64, String)> {
+    let denied = || (-32601, format!("Tool not found or requires authentication: {name}"));
+    if !tool_permitted(principal, name) {
+        return Err(denied());
+    }
+    let user_id = principal.vault_id();
+    // Guest-level tools ignore this; every other level has an owner_id.
+    let owner_id = principal.owner_id().unwrap_or_default();
+
     match name {
         "query_curated_tech_feed" => Ok(news::query_curated_tech_feed(state, args).await),
         "fetch_clean_web" => Ok(news::fetch_clean_web(state, args).await),
@@ -447,32 +475,32 @@ pub async fn call_tool(
         "fetch_youtube_info" => Ok(utility::fetch_youtube_info(state, args).await),
         "get_world_time" => Ok(utility::get_world_time(args)),
         "generate_qr_code" => Ok(utility::generate_qr_code(state, user_id, args).await),
-        "check_news_history" if is_authenticated => Ok(news::check_news_history(state, args).await),
-        "trigger_n8n_webhook" if is_authenticated => {
+        "check_news_history" => Ok(news::check_news_history(state, owner_id, args).await),
+        "trigger_n8n_webhook" => {
             Ok(infra::trigger_n8n_webhook(state, user_id, args).await)
         }
-        "send_telegram_digest" if is_authenticated => {
-            Ok(telegram::send_telegram_digest(state, user_id, args).await)
+        "send_telegram_digest" => {
+            Ok(telegram::send_telegram_digest(state, principal, args).await)
         }
-        "get_telegram_inbox" if is_authenticated => {
+        "get_telegram_inbox" => {
             Ok(telegram::get_telegram_inbox(state, user_id, args).await)
         }
-        "send_telegram_photo" if is_authenticated => {
+        "send_telegram_photo" => {
             Ok(telegram::tool_send_telegram_photo(state, user_id, args).await)
         }
-        "send_telegram_document" if is_authenticated => {
+        "send_telegram_document" => {
             Ok(telegram::tool_send_telegram_document(state, user_id, args).await)
         }
-        "save_project_blueprint" if is_authenticated => {
-            Ok(storage::save_project_blueprint(state, args).await)
+        "save_project_blueprint" => {
+            Ok(storage::save_project_blueprint(state, principal, args).await)
         }
-        "list_project_blueprints" if is_authenticated => {
-            Ok(storage::list_project_blueprints(state, args).await)
+        "list_project_blueprints" => {
+            Ok(storage::list_project_blueprints(state, principal, args).await)
         }
-        "read_project_blueprint" if is_authenticated => {
-            Ok(storage::read_project_blueprint(state, args).await)
+        "read_project_blueprint" => {
+            Ok(storage::read_project_blueprint(state, principal, args).await)
         }
-        _ => Err((-32601, format!("Tool not found or requires authentication: {name}"))),
+        _ => Err(denied()),
     }
 }
 

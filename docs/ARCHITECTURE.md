@@ -56,6 +56,22 @@ Kredensial sensitif pengguna (`telegram_bot_token`, `telegram_chat_id`, `n8n_web
 
 ---
 
+### Tingkat Akses & Isolasi Data (`principal.rs`)
+
+| Tingkat | Cara masuk | Pemilik data (`owner_id`) |
+| :--- | :--- | :--- |
+| Guest | Tanpa token | Tidak ada |
+| User | OAuth, personal token, atau login dashboard | `user:<email huruf kecil>` |
+| Owner | `MCP_SECRET_TOKEN` (bearer atau passkey), atau direct Google OAuth dengan `email_verified` dan email di `OWNER_EMAILS` | `owner` |
+
+- Status owner dibawa sebagai penanda bertanda tangan (`secret` atau `email`) di sesi dashboard, auth code, access token, refresh token, dan personal token. Penanda `email` diperiksa ulang terhadap `OWNER_EMAILS` pada setiap request. Token tanpa penanda diperlakukan sebagai User.
+- `tools/list` dan `tools/call` memakai satu pemeriksaan izin. `get_telegram_inbox` khusus Owner.
+- Server memakai service role yang melewati RLS, jadi filter `owner_id` di `services/db.rs` adalah batas utama.
+- Sesi MCP tidak menyimpan hak akses: identitas selalu diambil dari token request. `POST /messages` harus memakai identitas yang sama dengan pembuka stream SSE.
+- Kunci vault tetap email. Karena itu email di `OWNER_EMAILS` dan `admin@mcp.nour.web.id` ditolak pada login dan registrasi kata sandi.
+
+---
+
 ## 3. Caching & Efisiensi Memori (Target 512 MB)
 
 - **In-Memory `TtlCache` (`services/cache.rs`):**
@@ -74,9 +90,9 @@ Semua tabel memakai prefix `mcp_` dan mengaktifkan **Row Level Security (RLS)** 
 
 | Tabel | Fungsi |
 | :--- | :--- |
-| `mcp_sent_news_history` | Riwayat URL berita terkirim (deduplikasi via `url_hash` SHA-256) |
+| `mcp_sent_news_history` | Riwayat URL berita terkirim per akun (`UNIQUE (owner_id, url_hash)`) |
 | `mcp_telegram_inbox` | Pesan masuk dari Telegram webhook (`telegram_msg_id` unik, status `is_processed`) |
-| `mcp_project_blueprints` | Arsip dokumen Markdown berversi (`UNIQUE (slug, version)`) |
+| `mcp_project_blueprints` | Arsip dokumen Markdown berversi per akun (`UNIQUE (owner_id, slug, version)`) |
 | `mcp_personal_tokens` | Metadata & status revokasi Personal Access Token |
 | `mcp_user_configs` | Payload konfigurasi integrasi per-user terenkripsi AES-256-GCM |
 | `mcp_usage_logs` | Skema log penggunaan historis (opsional) |

@@ -1,328 +1,26 @@
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+mod common;
 
-use async_trait::async_trait;
+use std::path::PathBuf;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use http_body_util::BodyExt;
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
+use common::{MockDb, read_body_json, read_body_str, setup_app, test_env};
 use personal_mcp_hub::app::build_router;
-use personal_mcp_hub::config::EnvConfig;
 use personal_mcp_hub::oauth::create_personal_access_token;
 use personal_mcp_hub::services::cache::TtlCache;
-use personal_mcp_hub::services::db::{
-    DatabaseBackend, NewPersonalToken, NewSentNewsItem, PersonalTokenRow, ProjectBlueprintRow,
-    ProjectBlueprintSummary, SentNewsRow, TelegramInboxRow, hash_url,
-};
+use personal_mcp_hub::services::db::{DatabaseBackend, NewSentNewsItem};
 use personal_mcp_hub::services::telegram_bot::{chunk_telegram_message, sanitize_telegram_html};
 use personal_mcp_hub::services::vault::{
     UserIntegrationConfig, decrypt_secret, encrypt_secret, mask_secret, to_masked_vault_view,
 };
 use personal_mcp_hub::state::AppState;
 
-#[derive(Default)]
-struct MockDb {
-    sent_news: Mutex<Vec<SentNewsRow>>,
-    sent_hashes: Mutex<HashSet<String>>,
-    inbox: Mutex<Vec<TelegramInboxRow>>,
-    inbox_ids: Mutex<HashSet<i64>>,
-    blueprints: Mutex<Vec<ProjectBlueprintRow>>,
-    tokens: Mutex<Vec<PersonalTokenRow>>,
-    configs: Mutex<HashMap<String, String>>,
-    usage_logs: Mutex<Vec<String>>,
-    next_id: Mutex<i64>,
-}
-
-impl MockDb {
-    fn next_id(&self) -> i64 {
-        let mut g = self.next_id.lock().unwrap();
-        *g += 1;
-        *g
-    }
-}
-
-#[async_trait]
-impl DatabaseBackend for MockDb {
-    async fn insert_sent_news(&self, items: Vec<NewSentNewsItem>) -> Result<usize, String> {
-        let mut hashes = self.sent_hashes.lock().unwrap();
-        let mut rows = self.sent_news.lock().unwrap();
-        let mut inserted = 0;
-        for item in items {
-            let h = hash_url(&item.url);
-            if hashes.insert(h.clone()) {
-                rows.push(SentNewsRow {
-                    id: self.next_id(),
-                    url_hash: h,
-                    url: item.url,
-                    title: item.title,
-                    category: item.category,
-                    sent_at: chrono::Utc::now().to_rfc3339(),
-                });
-                inserted += 1;
-            }
-        }
-        Ok(inserted)
-    }
-
-    async fn query_news_history(
-        &self,
-        _days: i64,
-        keyword: Option<&str>,
-    ) -> Result<Vec<SentNewsRow>, String> {
-        let rows = self.sent_news.lock().unwrap();
-        let kw = keyword.map(|s| s.to_lowercase());
-        Ok(rows
-            .iter()
-            .filter(|r| match &kw {
-                Some(k) if !k.is_empty() => {
-                    r.title.to_lowercase().contains(k) || r.url.to_lowercase().contains(k)
-                }
-                _ => true,
-            })
-            .cloned()
-            .collect())
-    }
-
-    async fn insert_telegram_inbox_message(
-        &self,
-        telegram_msg_id: i64,
-        text: &str,
-    ) -> Result<bool, String> {
-        let mut ids = self.inbox_ids.lock().unwrap();
-        if !ids.insert(telegram_msg_id) {
-            return Ok(false);
-        }
-        let mut rows = self.inbox.lock().unwrap();
-        rows.push(TelegramInboxRow {
-            id: self.next_id(),
-            telegram_msg_id,
-            text: text.to_string(),
-            is_processed: false,
-            received_at: chrono::Utc::now().to_rfc3339(),
-        });
-        Ok(true)
-    }
-
-    async fn get_telegram_inbox_messages(
-        &self,
-        unread_only: bool,
-        limit: usize,
-        mark_as_read: bool,
-    ) -> Result<Vec<TelegramInboxRow>, String> {
-        let mut rows = self.inbox.lock().unwrap();
-        let mut out = Vec::new();
-        for r in rows.iter_mut().rev() {
-            if unread_only && r.is_processed {
-                continue;
-            }
-            out.push(r.clone());
-            if mark_as_read {
-                r.is_processed = true;
-            }
-            if out.len() >= limit {
-                break;
-            }
-        }
-        Ok(out)
-    }
-
-    async fn get_next_blueprint_version(&self, slug: &str) -> Result<i32, String> {
-        let rows = self.blueprints.lock().unwrap();
-        let max_v = rows
-            .iter()
-            .filter(|r| r.slug == slug)
-            .map(|r| r.version)
-            .max()
-            .unwrap_or(0);
-        Ok(max_v + 1)
-    }
-
-    async fn insert_project_blueprint(
-        &self,
-        slug: &str,
-        version: i32,
-        title: &str,
-        markdown_content: &str,
-    ) -> Result<ProjectBlueprintRow, String> {
-        let row = ProjectBlueprintRow {
-            id: self.next_id(),
-            slug: slug.to_string(),
-            version,
-            title: title.to_string(),
-            markdown_content: markdown_content.to_string(),
-            created_at: chrono::Utc::now().to_rfc3339(),
-        };
-        self.blueprints.lock().unwrap().push(row.clone());
-        Ok(row)
-    }
-
-    async fn list_project_blueprints(
-        &self,
-        slug: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<ProjectBlueprintSummary>, String> {
-        let rows = self.blueprints.lock().unwrap();
-        Ok(rows
-            .iter()
-            .rev()
-            .filter(|r| match slug {
-                Some(s) if !s.is_empty() => r.slug == s,
-                _ => true,
-            })
-            .take(limit)
-            .map(|r| ProjectBlueprintSummary {
-                id: r.id,
-                slug: r.slug.clone(),
-                version: r.version,
-                title: r.title.clone(),
-                created_at: r.created_at.clone(),
-            })
-            .collect())
-    }
-
-    async fn get_project_blueprint(
-        &self,
-        slug: &str,
-        version: Option<i32>,
-    ) -> Result<Option<ProjectBlueprintRow>, String> {
-        let rows = self.blueprints.lock().unwrap();
-        let found = rows
-            .iter()
-            .filter(|r| r.slug == slug && version.map(|v| r.version == v).unwrap_or(true))
-            .max_by_key(|r| r.version)
-            .cloned();
-        Ok(found)
-    }
-
-    async fn create_personal_token_record(
-        &self,
-        entry: NewPersonalToken,
-    ) -> Result<PersonalTokenRow, String> {
-        let row = PersonalTokenRow {
-            id: self.next_id(),
-            user_email: entry.user_email,
-            label: entry.label,
-            token_hash: entry.token_hash,
-            token_prefix: entry.token_prefix,
-            is_revoked: false,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            last_used_at: None,
-        };
-        self.tokens.lock().unwrap().push(row.clone());
-        Ok(row)
-    }
-
-    async fn list_personal_tokens(&self, user_email: &str) -> Result<Vec<PersonalTokenRow>, String> {
-        let rows = self.tokens.lock().unwrap();
-        Ok(rows
-            .iter()
-            .filter(|r| r.user_email == user_email)
-            .cloned()
-            .collect())
-    }
-
-    async fn revoke_personal_token(&self, id: i64, user_email: &str) -> Result<bool, String> {
-        let mut rows = self.tokens.lock().unwrap();
-        for r in rows.iter_mut() {
-            if r.id == id && r.user_email == user_email {
-                r.is_revoked = true;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    async fn is_token_revoked(&self, token_hash: &str) -> bool {
-        let rows = self.tokens.lock().unwrap();
-        rows.iter()
-            .any(|r| r.token_hash == token_hash && r.is_revoked)
-    }
-
-    async fn upsert_user_config(
-        &self,
-        user_id: &str,
-        encrypted_payload: &str,
-    ) -> Result<(), String> {
-        self.configs
-            .lock()
-            .unwrap()
-            .insert(user_id.to_string(), encrypted_payload.to_string());
-        Ok(())
-    }
-
-    async fn get_user_config_encrypted(&self, user_id: &str) -> Result<Option<String>, String> {
-        Ok(self.configs.lock().unwrap().get(user_id).cloned())
-    }
-
-    async fn delete_user_config(&self, user_id: &str) -> Result<bool, String> {
-        Ok(self.configs.lock().unwrap().remove(user_id).is_some())
-    }
-
-    async fn insert_usage_log(
-        &self,
-        _method: &str,
-        _auth_mode: &str,
-        ip_hash: &str,
-        _status_code: u16,
-    ) -> Result<(), String> {
-        self.usage_logs.lock().unwrap().push(ip_hash.to_string());
-        Ok(())
-    }
-
-    async fn get_persistent_usage_stats(&self) -> Result<(u64, u64), String> {
-        let logs = self.usage_logs.lock().unwrap();
-        let unique: HashSet<&str> = logs.iter().map(String::as_str).collect();
-        Ok((logs.len() as u64, unique.len() as u64))
-    }
-}
-
-fn test_env(rate_limit_max: u32) -> EnvConfig {
-    EnvConfig {
-        port: 3000,
-        node_env: "test".to_string(),
-        public_base_url: "https://mcp.example.com".to_string(),
-        mcp_secret_token: "test_secret_token_1234567890".to_string(),
-        config_encryption_key: "test_vault_encryption_key_32bytes!".to_string(),
-        mcp_oauth_client_id: "".to_string(),
-        mcp_oauth_client_secret: "".to_string(),
-        google_oauth_client_id: "".to_string(),
-        google_oauth_client_secret: "".to_string(),
-        google_oauth_redirect_uri: "https://mcp.example.com/dashboard/auth/google/callback".to_string(),
-        telegram_bot_token: "123:test_bot".to_string(),
-        telegram_allowed_chat_id: "999999".to_string(),
-        telegram_webhook_secret: "wh_secret_1234".to_string(),
-        supabase_url: "https://example.supabase.co".to_string(),
-        supabase_anon_key: "anon_key".to_string(),
-        supabase_service_role_key: "service_key".to_string(),
-        mcp_rate_limit_max: rate_limit_max,
-        mcp_rate_limit_window_ms: 60_000,
-        n8n_base_url: "http://n8n:5678".to_string(),
-        monitored_urls: vec![],
-    }
-}
-
-fn setup_app(rate_limit_max: u32) -> (axum::Router, Arc<AppState>, Arc<MockDb>) {
-    let db = Arc::new(MockDb::default());
-    let public_dir = PathBuf::from("../public");
-    let state = AppState::new(test_env(rate_limit_max), db.clone(), public_dir);
-    let router = build_router(state.clone());
-    (router, state, db)
-}
-
-async fn read_body_str(resp: axum::response::Response) -> String {
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-async fn read_body_json(resp: axum::response::Response) -> Value {
-    let s = read_body_str(resp).await;
-    serde_json::from_str(&s).unwrap()
-}
+use std::sync::Arc;
 
 #[tokio::test]
 async fn test_health_endpoint_without_auth() {
@@ -693,7 +391,7 @@ async fn test_oauth_discovery_dcr_and_pkce_s256_flow() {
     hasher.update(verifier.as_bytes());
     let challenge = URL_SAFE_NO_PAD.encode(hasher.finalize());
 
-    let pat = create_personal_access_token("user@example.com", &state.env.mcp_secret_token);
+    let pat = create_personal_access_token("user@example.com", None, &state.env.mcp_secret_token);
     let auth_resp = app
         .clone()
         .oneshot(
@@ -857,7 +555,7 @@ async fn test_news_dedup_and_blueprint_versioning() {
     let (_, _, db) = setup_app(60);
 
     let inserted1 = db
-        .insert_sent_news(vec![NewSentNewsItem {
+        .insert_sent_news("owner", vec![NewSentNewsItem {
             url: "https://example.com/1".to_string(),
             title: "News 1".to_string(),
             category: Some("ai-llm".to_string()),
@@ -867,7 +565,7 @@ async fn test_news_dedup_and_blueprint_versioning() {
     assert_eq!(inserted1, 1);
 
     let inserted2 = db
-        .insert_sent_news(vec![NewSentNewsItem {
+        .insert_sent_news("owner", vec![NewSentNewsItem {
             url: "https://example.com/1".to_string(),
             title: "News 1".to_string(),
             category: Some("ai-llm".to_string()),
@@ -876,22 +574,22 @@ async fn test_news_dedup_and_blueprint_versioning() {
         .unwrap();
     assert_eq!(inserted2, 0);
 
-    let v1 = db.get_next_blueprint_version("my-proj").await.unwrap();
+    let v1 = db.get_next_blueprint_version("owner", "my-proj").await.unwrap();
     assert_eq!(v1, 1);
-    db.insert_project_blueprint("my-proj", v1, "Title 1", "# Doc")
+    db.insert_project_blueprint("owner", "my-proj", v1, "Title 1", "# Doc")
         .await
         .unwrap();
-    let v2 = db.get_next_blueprint_version("my-proj").await.unwrap();
+    let v2 = db.get_next_blueprint_version("owner", "my-proj").await.unwrap();
     assert_eq!(v2, 2);
 }
 
 #[tokio::test]
 async fn test_two_way_blueprint_tools_and_usage_logging() {
     let (app, state, db) = setup_app(60);
-    db.insert_project_blueprint("alpha", 1, "Alpha v1", "# V1")
+    db.insert_project_blueprint("owner", "alpha", 1, "Alpha v1", "# V1")
         .await
         .unwrap();
-    db.insert_project_blueprint("alpha", 2, "Alpha v2", "# V2")
+    db.insert_project_blueprint("owner", "alpha", 2, "Alpha v2", "# V2")
         .await
         .unwrap();
 

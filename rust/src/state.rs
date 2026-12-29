@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tokio::sync::{RwLock, mpsc};
 
 use crate::config::EnvConfig;
+use crate::principal::Principal;
 use crate::services::cache::TtlCache;
 use crate::services::db::DatabaseBackend;
 use crate::services::public_catalog::UsageTracker;
@@ -12,14 +13,12 @@ use crate::services::rate_limit::IpRateLimiter;
 
 #[derive(Debug, Clone)]
 pub struct McpSession {
-    pub is_authenticated: bool,
-    pub user_id: Option<String>,
+    pub principal: Principal,
     pub client_label: String,
 }
 
 pub struct SseSession {
-    pub is_authenticated: bool,
-    pub user_id: Option<String>,
+    pub principal: Principal,
     pub client_label: String,
     pub tx: mpsc::UnboundedSender<String>,
 }

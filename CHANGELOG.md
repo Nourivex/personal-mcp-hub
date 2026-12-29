@@ -1,5 +1,23 @@
 # Changelog — Personal MCP Hub
 
+## [Belum dirilis] Isolasi Data per Akun
+
+### Keamanan
+- Blueprint dan riwayat berita kini dimiliki per akun. Jalankan `supabase/migrations/` secara berurutan: expand, deploy, lalu contract.
+- Akses Owner hanya lewat `MCP_SECRET_TOKEN` atau direct Google OAuth terverifikasi dengan email di `OWNER_EMAILS` (env baru, opsional). `get_telegram_inbox` khusus Owner.
+- Login dan registrasi kata sandi ditolak untuk email owner. Login Google tanpa email terverifikasi ditolak.
+- Sesi MCP dan SSE tidak bisa dipakai dengan identitas token lain.
+- Vault yang gagal didekripsi tidak lagi ditimpa saat menyimpan konfigurasi.
+- Semua tool yang menerima URL menolak alamat internal, termasuk pada redirect, dan hanya terhubung ke IP yang sudah diperiksa.
+- Webhook n8n harus berada di origin base URL yang tersimpan. Alamat internal dan redirect tidak didukung.
+- `check_services_health` menerima maksimal 20 target per panggilan. Error Telegram tidak lagi memuat token bot.
+- Notifikasi blueprint pengguna memakai bot Telegram miliknya. Kegagalan notifikasi tidak menggagalkan penyimpanan.
+
+### Perlu Tindakan
+- Token lama berlaku sebagai User. Owner harus login ulang atau membuat token baru untuk mendapat akses Owner.
+
+---
+
 ## [1.2.0] — 2026-12-18 (Direct Google OAuth, Bento UI, & 17 Public Tools)
 
 ### Ditambahkan

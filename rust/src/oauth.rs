@@ -19,6 +19,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::config::EnvConfig;
+use crate::principal::{ADMIN_EMAIL, OwnerMarker, Principal};
 use crate::services::db::DatabaseBackend;
 use crate::state::AppState;
 
@@ -43,6 +44,8 @@ struct AuthCodePayload {
     code_challenge_method: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<OwnerMarker>,
     exp: i64,
 }
 
@@ -54,6 +57,8 @@ struct AccessTokenPayload {
     sub: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<OwnerMarker>,
     exp: i64,
 }
 
@@ -65,6 +70,8 @@ struct RefreshTokenPayload {
     sub: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<OwnerMarker>,
     exp: i64,
 }
 
@@ -74,6 +81,8 @@ struct PersonalTokenPayload {
     sub: String,
     jti: String,
     iat: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<OwnerMarker>,
     exp: i64,
 }
 
@@ -83,6 +92,8 @@ struct DashboardSessionPayload {
     sub: String,
     role: String,
     login_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<OwnerMarker>,
     exp: i64,
 }
 
@@ -194,7 +205,11 @@ fn validate_client_credentials(
     true
 }
 
-pub fn create_personal_access_token(email: &str, secret: &str) -> String {
+pub fn create_personal_access_token(
+    email: &str,
+    owner: Option<OwnerMarker>,
+    secret: &str,
+) -> String {
     let now = Utc::now().timestamp();
     sign_token(
         &PersonalTokenPayload {
@@ -202,13 +217,19 @@ pub fn create_personal_access_token(email: &str, secret: &str) -> String {
             sub: email.to_string(),
             jti: Uuid::new_v4().to_string(),
             iat: now,
+            own: owner,
             exp: now + PERSONAL_TOKEN_TTL_SEC,
         },
         secret,
     )
 }
 
-pub fn create_dashboard_session_token(email: &str, role: &str, secret: &str) -> String {
+pub fn create_dashboard_session_token(
+    email: &str,
+    role: &str,
+    owner: Option<OwnerMarker>,
+    secret: &str,
+) -> String {
     let now = Utc::now().timestamp();
     sign_token(
         &DashboardSessionPayload {
@@ -216,6 +237,7 @@ pub fn create_dashboard_session_token(email: &str, role: &str, secret: &str) -> 
             sub: email.to_string(),
             role: role.to_string(),
             login_at: Utc::now().to_rfc3339(),
+            own: owner,
             exp: now + DASH_SESSION_TTL_SEC,
         },
         secret,
@@ -226,6 +248,7 @@ pub struct DashboardSession {
     pub email: String,
     pub role: String,
     pub login_at: String,
+    pub owner: Option<OwnerMarker>,
 }
 
 pub fn verify_dashboard_session_token(token: &str, secret: &str) -> Option<DashboardSession> {
@@ -234,6 +257,7 @@ pub fn verify_dashboard_session_token(token: &str, secret: &str) -> Option<Dashb
         email: p.sub,
         role: p.role,
         login_at: p.login_at,
+        owner: p.own,
     })
 }
 
@@ -273,54 +297,29 @@ pub fn verify_google_oauth_state_token(
     Some((p.state, p.nonce, p.return_to))
 }
 
-pub struct BearerAuthContext {
-    pub valid: bool,
-    pub user_id: Option<String>,
-}
-
-pub async fn resolve_bearer_auth_context(
+/// None means the token is invalid or revoked.
+pub async fn resolve_bearer_principal(
     token: &str,
     env: &EnvConfig,
     db: &dyn DatabaseBackend,
-) -> BearerAuthContext {
+) -> Option<Principal> {
     if token.is_empty() {
-        return BearerAuthContext {
-            valid: false,
-            user_id: None,
-        };
+        return None;
     }
 
     if timing_safe_equal_str(token, &env.mcp_secret_token) {
-        return BearerAuthContext {
-            valid: true,
-            user_id: Some("admin@mcp.nour.web.id".to_string()),
-        };
+        return Some(Principal::resolve(ADMIN_EMAIL, Some(OwnerMarker::Secret), env));
     }
 
     if let Some(p) = verify_signed_token::<PersonalTokenPayload>(token, &env.mcp_secret_token, "personal") {
         if db.is_token_revoked(&hash_token(token)).await {
-            return BearerAuthContext {
-                valid: false,
-                user_id: None,
-            };
+            return None;
         }
-        return BearerAuthContext {
-            valid: true,
-            user_id: Some(p.sub),
-        };
+        return Some(Principal::resolve(&p.sub, p.own, env));
     }
 
-    if let Some(p) = verify_signed_token::<AccessTokenPayload>(token, &env.mcp_secret_token, "access") {
-        return BearerAuthContext {
-            valid: true,
-            user_id: Some(p.sub.unwrap_or(p.client_id)),
-        };
-    }
-
-    BearerAuthContext {
-        valid: false,
-        user_id: None,
-    }
+    let p = verify_signed_token::<AccessTokenPayload>(token, &env.mcp_secret_token, "access")?;
+    Some(Principal::resolve(&p.sub.unwrap_or(p.client_id), p.own, env))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -772,27 +771,28 @@ async fn oauth_authorize_post(
         .or_else(|| jar.get("mcp_pub_session"))
         .and_then(|c| verify_dashboard_session_token(c.value(), &state.env.mcp_secret_token));
 
-    let mut authorized_sub: Option<String> = None;
+    // (subject, owner marker) of whoever approves this request
+    let mut authorized: Option<(String, Option<OwnerMarker>)> = None;
     if !admin_token.is_empty() {
         if timing_safe_equal_str(admin_token, &state.env.mcp_secret_token) {
-            authorized_sub = Some("admin@mcp.nour.web.id".to_string());
+            authorized = Some((ADMIN_EMAIL.to_string(), Some(OwnerMarker::Secret)));
         } else if let Some(p) = verify_signed_token::<PersonalTokenPayload>(
             admin_token,
             &state.env.mcp_secret_token,
             "personal",
         ) {
             if !state.db.is_token_revoked(&hash_token(admin_token)).await {
-                authorized_sub = Some(p.sub);
+                authorized = Some((p.sub, p.own));
             }
         }
     } else if let Some(ref s) = session {
-        authorized_sub = Some(s.email.clone());
+        authorized = Some((s.email.clone(), s.owner));
     }
 
     let has_direct_google = !state.env.google_oauth_client_id.is_empty()
         && !state.env.google_oauth_client_secret.is_empty();
 
-    let Some(sub) = authorized_sub else {
+    let Some((sub, owner)) = authorized else {
         return (
             StatusCode::FORBIDDEN,
             Html(render_authorize_html(
@@ -829,6 +829,7 @@ async fn oauth_authorize_post(
             code_challenge_method: (!code_challenge_method.is_empty())
                 .then(|| code_challenge_method.to_string()),
             scope: Some(scope.to_string()),
+            own: owner,
             exp: now + AUTH_CODE_TTL_SEC,
         },
         &state.env.mcp_secret_token,
@@ -942,6 +943,7 @@ async fn oauth_token(
                 client_id: client_id.to_string(),
                 sub: payload.sub.clone(),
                 scope: payload.scope.clone(),
+                own: payload.own,
                 exp: now + ACCESS_TOKEN_TTL_SEC,
             },
             &state.env.mcp_secret_token,
@@ -952,6 +954,7 @@ async fn oauth_token(
                 client_id: client_id.to_string(),
                 sub: payload.sub,
                 scope: payload.scope.clone(),
+                own: payload.own,
                 exp: now + REFRESH_TOKEN_TTL_SEC,
             },
             &state.env.mcp_secret_token,
@@ -1021,6 +1024,7 @@ async fn oauth_token(
                 client_id: effective_client_id.to_string(),
                 sub: payload.sub.clone(),
                 scope: payload.scope.clone(),
+                own: payload.own,
                 exp: now + ACCESS_TOKEN_TTL_SEC,
             },
             &state.env.mcp_secret_token,
@@ -1031,6 +1035,7 @@ async fn oauth_token(
                 client_id: effective_client_id.to_string(),
                 sub: payload.sub,
                 scope: payload.scope.clone(),
+                own: payload.own,
                 exp: now + REFRESH_TOKEN_TTL_SEC,
             },
             &state.env.mcp_secret_token,

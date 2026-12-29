@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+use crate::principal::Principal;
 use crate::services::db::NewSentNewsItem;
 use crate::services::telegram_bot::{
     SendTelegramDocumentOptions, SendTelegramOptions, SendTelegramPhotoOptions,
@@ -9,7 +10,7 @@ use crate::services::vault::get_user_vault_config;
 use crate::state::AppState;
 use crate::tools::ToolCallResult;
 
-async fn resolve_user_telegram_credentials(
+pub(crate) async fn resolve_user_telegram_credentials(
     state: &AppState,
     user_id: Option<&str>,
 ) -> Result<(String, String), String> {
@@ -36,9 +37,13 @@ async fn resolve_user_telegram_credentials(
 
 pub async fn send_telegram_digest(
     state: &AppState,
-    user_id: Option<&str>,
+    principal: &Principal,
     args: &Value,
 ) -> ToolCallResult {
+    let user_id = principal.vault_id();
+    let Some(owner_id) = principal.owner_id() else {
+        return ToolCallResult::error("Silakan login terlebih dahulu.");
+    };
     let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
     let body_html = args
         .get("body_html")
@@ -98,7 +103,7 @@ pub async fn send_telegram_digest(
             })
             .collect();
         if !items.is_empty() {
-            match state.db.insert_sent_news(items).await {
+            match state.db.insert_sent_news(owner_id, items).await {
                 Ok(n) => recorded_news_count = n,
                 Err(e) => return ToolCallResult::error(e),
             }

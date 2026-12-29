@@ -1,13 +1,17 @@
 -- Personal MCP Hub — Supabase (PostgreSQL) Schema
 -- Prefix tabel: mcp_ (aman digabung dengan project Supabase existing)
+-- File ini untuk instalasi baru. Database yang sudah ada memakai supabase/migrations/
+-- (expand, deploy, lalu contract).
 
 CREATE TABLE IF NOT EXISTS mcp_sent_news_history (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    url_hash text UNIQUE NOT NULL,
+    owner_id text NOT NULL,
+    url_hash text NOT NULL,
     url text NOT NULL,
     title text NOT NULL,
     category text,
-    sent_at timestamptz DEFAULT now()
+    sent_at timestamptz DEFAULT now(),
+    UNIQUE (owner_id, url_hash)
 );
 
 CREATE INDEX IF NOT EXISTS idx_mcp_sent_news_sent_at
@@ -26,12 +30,13 @@ CREATE INDEX IF NOT EXISTS idx_mcp_telegram_inbox_processed
 
 CREATE TABLE IF NOT EXISTS mcp_project_blueprints (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    owner_id text NOT NULL,
     slug text NOT NULL,
     version int NOT NULL DEFAULT 1,
     title text NOT NULL,
     markdown_content text NOT NULL,
     created_at timestamptz DEFAULT now(),
-    UNIQUE (slug, version)
+    UNIQUE (owner_id, slug, version)
 );
 
 CREATE INDEX IF NOT EXISTS idx_mcp_project_blueprints_slug

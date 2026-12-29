@@ -17,7 +17,8 @@ use crate::mcp::transport::{
     AuthExtension, handle_mcp_delete, handle_mcp_get, handle_mcp_post, handle_sse_connect,
     handle_sse_message,
 };
-use crate::oauth::{oauth_routes, resolve_bearer_auth_context, timing_safe_equal_str};
+use crate::oauth::{oauth_routes, resolve_bearer_principal, timing_safe_equal_str};
+use crate::principal::Principal;
 use crate::public_page::{render_legal_page, render_public_home_page};
 use crate::services::public_catalog::{UsageLogEntry, detect_client_label};
 use crate::services::rate_limit::{extract_client_ip, hash_ip};
@@ -173,8 +174,7 @@ async fn mcp_guard_middleware(
         state.env.public_base_url, resource_meta_path
     );
 
-    let mut is_authenticated = false;
-    let mut user_id: Option<String> = None;
+    let mut principal = Principal::guest();
 
     if !auth_header.is_empty() {
         let Some(token) = auth_header.strip_prefix("Bearer ") else {
@@ -190,8 +190,9 @@ async fn mcp_guard_middleware(
             return resp;
         };
 
-        let ctx = resolve_bearer_auth_context(token.trim(), &state.env, state.db.as_ref()).await;
-        if !ctx.valid {
+        let Some(resolved) =
+            resolve_bearer_principal(token.trim(), &state.env, state.db.as_ref()).await
+        else {
             let mut resp = (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({ "error": "Unauthorized: Invalid or revoked token" })),
@@ -202,9 +203,8 @@ async fn mcp_guard_middleware(
             }
             attach_rl_headers(resp.headers_mut(), &rl);
             return resp;
-        }
-        is_authenticated = true;
-        user_id = ctx.user_id;
+        };
+        principal = resolved;
     } else if require_oauth {
         let mut resp = (
             StatusCode::UNAUTHORIZED,
@@ -218,9 +218,9 @@ async fn mcp_guard_middleware(
         return resp;
     }
 
+    let is_authenticated = principal.is_authenticated();
     req.extensions_mut().insert(AuthExtension {
-        is_authenticated,
-        user_id,
+        principal,
         client_label: client_label.clone(),
     });
 

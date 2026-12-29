@@ -20,12 +20,12 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::mcp::server::{build_initialize_result, call_tool, list_tools_json};
+use crate::principal::Principal;
 use crate::state::{AppState, McpSession, SseSession};
 
 #[derive(Debug, Clone)]
 pub struct AuthExtension {
-    pub is_authenticated: bool,
-    pub user_id: Option<String>,
+    pub principal: Principal,
     pub client_label: String,
 }
 
@@ -71,7 +71,7 @@ async fn process_jsonrpc_message(
         }
         "ping" => jsonrpc_result(req_id, json!({})),
         "tools/list" => {
-            let tools = list_tools_json(session.is_authenticated);
+            let tools = list_tools_json(&session.principal);
             jsonrpc_result(req_id, json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -82,14 +82,7 @@ async fn process_jsonrpc_message(
                 other => other,
             };
             let start = std::time::Instant::now();
-            let call_res = call_tool(
-                state,
-                session.is_authenticated,
-                session.user_id.as_deref(),
-                name,
-                &parsed_args,
-            )
-            .await;
+            let call_res = call_tool(state, &session.principal, name, &parsed_args).await;
             let elapsed_ms = start.elapsed().as_millis();
             let (status_code, detail) = match &call_res {
                 Ok(r) if r.is_error == Some(true) => (400, format!("tool:{name} (err)")),
@@ -100,7 +93,7 @@ async fn process_jsonrpc_message(
                 timestamp: chrono::Utc::now().to_rfc3339(),
                 method: "MCP tools/call".to_string(),
                 client: session.client_label.clone(),
-                auth_mode: if session.is_authenticated {
+                auth_mode: if session.principal.is_authenticated() {
                     "bearer".to_string()
                 } else {
                     "public".to_string()
@@ -159,14 +152,15 @@ pub async fn handle_mcp_post(
             let guard = state.mcp_sessions.read().await;
             guard.get(&sid).cloned()
         };
-        if let Some(s) = existing {
+        if let Some(mut s) = existing {
+            // Sesi tidak pernah meminjamkan identitas: selalu pakai token request ini.
+            s.principal = auth.principal;
             (sid, s)
         } else {
             // Stateless auto-resume: jika container Render baru restart/bangun dari sleep,
             // pulihkan sesi secara transparan dari AuthExtension request saat ini.
             let resumed = McpSession {
-                is_authenticated: auth.is_authenticated,
-                user_id: auth.user_id,
+                principal: auth.principal,
                 client_label: auth.client_label,
             };
             let mut guard = state.mcp_sessions.write().await;
@@ -176,8 +170,7 @@ pub async fn handle_mcp_post(
     } else if is_init {
         let sid = Uuid::new_v4().to_string();
         let s = McpSession {
-            is_authenticated: auth.is_authenticated,
-            user_id: auth.user_id,
+            principal: auth.principal,
             client_label: auth.client_label,
         };
         let mut guard = state.mcp_sessions.write().await;
@@ -266,6 +259,7 @@ pub async fn handle_mcp_get(
 
 pub async fn handle_mcp_delete(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthExtension>,
     headers: HeaderMap,
 ) -> Response {
     let Some(sid) = headers
@@ -286,7 +280,11 @@ pub async fn handle_mcp_delete(
     };
 
     let mut guard = state.mcp_sessions.write().await;
-    if guard.remove(sid).is_some() {
+    // A session may be closed by its creator; guest sessions by anyone holding the ID.
+    let allowed = guard
+        .get(sid)
+        .is_some_and(|s| !s.principal.is_authenticated() || s.principal == auth.principal);
+    if allowed && guard.remove(sid).is_some() {
         StatusCode::NO_CONTENT.into_response()
     } else {
         (
@@ -313,8 +311,7 @@ pub async fn handle_sse_connect(
         guard.insert(
             session_id.clone(),
             SseSession {
-                is_authenticated: auth.is_authenticated,
-                user_id: auth.user_id,
+                principal: auth.principal,
                 client_label: auth.client_label,
                 tx: tx.clone(),
             },
@@ -373,6 +370,7 @@ impl Stream for SseReceiverStream {
 
 pub async fn handle_sse_message(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthExtension>,
     Query(q): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -393,10 +391,17 @@ pub async fn handle_sse_message(
             )
                 .into_response();
         };
+        // Responses go to the stream owner, so only that principal may post.
+        if s.principal != auth.principal {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Token does not match this SSE session" })),
+            )
+                .into_response();
+        }
         (
             McpSession {
-                is_authenticated: s.is_authenticated,
-                user_id: s.user_id.clone(),
+                principal: auth.principal,
                 client_label: s.client_label.clone(),
             },
             s.tx.clone(),

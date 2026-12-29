@@ -3,6 +3,7 @@ pub mod config;
 pub mod dashboard;
 pub mod mcp;
 pub mod oauth;
+pub mod principal;
 pub mod public_page;
 pub mod services;
 pub mod state;
