@@ -1,7 +1,7 @@
 use crate::dashboard::ui::{Copy2, text};
 use crate::oauth::escape_html_attr;
 use crate::services::public_catalog::{MCP_TOOL_CATALOG, PublicToolDoc, ToolAccess};
-use crate::shell::{self, copy_button};
+use crate::shell::{self, Listing, copy_button};
 use crate::state::AppState;
 
 pub(crate) struct LocalizedToolCopy {
@@ -182,6 +182,8 @@ fn tool_copy(name: &str) -> Option<LocalizedToolCopy> {
     }
 }
 
+const VERSIONS: &[(&str, &str)] = &[("en", "/"), ("id", "/id"), ("x-default", "/")];
+
 const FILTER_JS: &str = include_str!("public_page.js");
 
 /// The Private suffix of a category repeats what the access label already says.
@@ -312,7 +314,7 @@ fn header(dashboard: bool) -> String {
     )
 }
 
-const FOOTER: &str = r#"<footer class="foot"><div class="wrap"><span>Muhammad Affif | <a href="https://nour.web.id">NOURIVEX</a></span><nav><a href="https://github.com/Nourivex/personal-mcp-hub">GitHub</a><a href="/privacy" data-i18n-en="Privacy" data-i18n-id="Privasi">Privacy</a><a href="/terms" data-i18n-en="Terms" data-i18n-id="Ketentuan">Terms</a></nav></div></footer>"#;
+const FOOTER: &str = r#"<footer class="foot"><div class="wrap"><span>Muhammad Affif | <a href="https://nour.web.id">NOURIVEX</a></span><nav><a href="/" hreflang="en">English</a><a href="/id" hreflang="id">Bahasa Indonesia</a><a href="https://github.com/Nourivex/personal-mcp-hub">GitHub</a><a href="/privacy" data-i18n-en="Privacy" data-i18n-id="Privasi">Privacy</a><a href="/terms" data-i18n-en="Terms" data-i18n-id="Ketentuan">Terms</a></nav></div></footer>"#;
 
 fn code_card(id: &str, title: &str, place: Copy2, code: &str) -> String {
     format!(
@@ -327,6 +329,7 @@ pub fn render_public_home_page(
     state: &AppState,
     persistent_total: u64,
     unique_users: u64,
+    indonesian: bool,
 ) -> String {
     let mcp_url = format!("{}/mcp", state.env.public_base_url);
     let total = persistent_total.max(state.usage.summary().total_requests);
@@ -469,6 +472,39 @@ pub fn render_public_home_page(
             text("p", "", body)
         )
     };
+    let faq: String = [
+        (
+            ("What is an MCP server?", "Apa itu server MCP?"),
+            (
+                "MCP, the Model Context Protocol, is an open standard that lets an AI app call outside tools. An MCP server is the address that offers those tools.",
+                "MCP atau Model Context Protocol adalah standar terbuka agar aplikasi AI bisa memanggil tool dari luar. Server MCP adalah alamat yang menyediakan tool tersebut.",
+            ),
+        ),
+        (
+            ("Is it free?", "Apakah gratis?"),
+            (
+                "Yes. Guest tools need no account. Services you connect, such as an AI provider, may charge you on their side.",
+                "Ya. Tool tamu tidak butuh akun. Layanan yang Anda hubungkan, misalnya penyedia AI, bisa mengenakan biaya sendiri.",
+            ),
+        ),
+        (
+            ("Which apps work with it?", "Aplikasi apa saja yang bisa dipakai?"),
+            (
+                "Any app that supports remote MCP servers, including Claude, ChatGPT, Gemini CLI, Claude Code and Cursor.",
+                "Semua aplikasi yang mendukung server MCP jarak jauh, termasuk Claude, ChatGPT, Gemini CLI, Claude Code, dan Cursor.",
+            ),
+        ),
+        (
+            ("Can others see my data?", "Apakah orang lain bisa melihat data saya?"),
+            (
+                "No. Keys and notes belong to your account, and saved keys are encrypted with AES-256-GCM.",
+                "Tidak. Key dan catatan terikat ke akun Anda, dan key yang tersimpan dienkripsi dengan AES-256-GCM.",
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(q, a)| format!("<div>{}{}</div>", text("h3", "", q), text("p", "", a)))
+    .collect();
     let filters: String = [
         ("all", ("All", "Semua"), true),
         ("public", ("Guest", "Tamu"), false),
@@ -494,6 +530,7 @@ pub fn render_public_home_page(
 <section class="block">{access_title}<div class="two">{guest_panel}{login_panel}</div></section>
 <section class="block" id="tools"><div class="head">{tools_title}<div class="find"><input id="tool-search" class="input" type="search" aria-label="Cari tool / Search tools" placeholder="telegram, doi, ssl" /><div class="seg" role="group">{filters}</div></div></div>
 {groups}{none}</section>
+<section class="block">{faq_title}<div class="box faq">{faq}</div></section>
 </div></main>{FOOTER}"#,
         header = header(true),
         title = text(
@@ -505,8 +542,8 @@ pub fn render_public_home_page(
             "p",
             r#"class="lead""#,
             (
-                "One address for Claude, ChatGPT, Gemini and Cursor. Research and web tools are free to use, and your own services open up after you sign in.",
-                "Satu alamat untuk Claude, ChatGPT, Gemini, dan Cursor. Tool riset dan web gratis dipakai, dan layanan milik Anda terbuka setelah login.",
+                "Personal MCP Hub is one MCP server for Claude, ChatGPT, Gemini and Cursor. Research and web tools are free to use, and your own services open up after you sign in.",
+                "Personal MCP Hub adalah satu server MCP untuk Claude, ChatGPT, Gemini, dan Cursor. Tool riset dan web gratis dipakai, dan layanan milik Anda terbuka setelah login.",
             )
         ),
         switch = shell::segments(&[
@@ -570,6 +607,7 @@ pub fn render_public_home_page(
                 "Ditambah memori, pengingat, dan blueprint yang hanya bisa Anda lihat. Tool sebuah layanan muncul setelah dihubungkan.",
             ),
         ),
+        faq_title = text("h2", "", ("Questions", "Pertanyaan")),
         tools_title = text("h2", "", ("All tools", "Semua tool")),
         groups = tool_groups(),
         none = text(
@@ -578,15 +616,103 @@ pub fn render_public_home_page(
             ("No tool matches.", "Tidak ada tool yang cocok.")
         ),
     );
-    shell::document(shell::Document {
-        title: "Personal MCP Hub",
-        head: r#"<meta name="description" content="MCP server for Claude, ChatGPT, Gemini and Cursor: research, web and automation tools." />"#,
+    let base_url = state.env.public_base_url.as_str();
+    let (title, description, path) = if indonesian {
+        (
+            "Personal MCP Hub | Server MCP gratis untuk Claude, ChatGPT, dan Gemini",
+            "Server MCP gratis untuk Claude, ChatGPT, Gemini, dan Cursor. Cari paper, cek DOI, baca halaman web, audit SEO, dan hubungkan Zotero, GitHub, n8n, atau Telegram.",
+            "/id",
+        )
+    } else {
+        (
+            "Personal MCP Hub | Free MCP server for Claude, ChatGPT and Gemini",
+            "Free MCP server for Claude, ChatGPT, Gemini and Cursor. Search papers, check DOIs, read web pages, audit SEO, and connect Zotero, GitHub, n8n or Telegram.",
+            "/",
+        )
+    };
+    // `<` would end the script element early.
+    let structured = structured_data(base_url)
+        .to_string()
+        .replace('<', "\\u003c");
+    let page = shell::document(shell::Document {
+        title,
+        listing: Some(Listing {
+            base_url,
+            path,
+            description,
+            versions: VERSIONS,
+        }),
+        head: &format!(r#"<script type="application/ld+json">{structured}</script>"#),
         body: &body,
         script: FILTER_JS,
+    });
+    if indonesian {
+        shell::in_indonesian(&page)
+    } else {
+        page
+    }
+}
+
+fn structured_data(base_url: &str) -> serde_json::Value {
+    let home = format!("{base_url}/");
+    let author = serde_json::json!({
+        "@type": "Person", "name": "Muhammad Affif", "url": "https://nour.web.id"
+    });
+    serde_json::json!({
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "WebSite",
+                "name": "Personal MCP Hub",
+                "alternateName": ["Personal MCP", "Nourivex MCP"],
+                "url": home,
+                "inLanguage": ["en", "id"],
+                "publisher": author,
+            },
+            {
+                "@type": "SoftwareApplication",
+                "name": "Personal MCP Hub",
+                "url": home,
+                "image": format!("{base_url}/og.png"),
+                "applicationCategory": "DeveloperApplication",
+                "operatingSystem": "Web",
+                "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+                "author": author,
+                "sameAs": "https://github.com/Nourivex/personal-mcp-hub",
+            },
+        ],
     })
 }
 
-pub fn render_legal_page(is_privacy: bool) -> String {
+pub fn render_robots(base_url: &str) -> String {
+    format!(
+        "User-agent: *\nDisallow: /mcp\nDisallow: /sse\nDisallow: /messages\nDisallow: /webhook/\n\nSitemap: {base_url}/sitemap.xml\n"
+    )
+}
+
+pub fn render_sitemap(base_url: &str) -> String {
+    let base = escape_html_attr(base_url);
+    let versions: String = VERSIONS
+        .iter()
+        .map(|(lang, path)| {
+            format!(r#"<xhtml:link rel="alternate" hreflang="{lang}" href="{base}{path}"/>"#)
+        })
+        .collect();
+    let urls: String = [
+        ("/", versions.as_str()),
+        ("/id", &versions),
+        ("/privacy", ""),
+        ("/terms", ""),
+    ]
+    .iter()
+    .map(|(path, links)| format!("<url><loc>{base}{path}</loc>{links}</url>"))
+    .collect();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">{urls}</urlset>"#
+    )
+}
+
+pub fn render_legal_page(base_url: &str, is_privacy: bool) -> String {
     let heading = if is_privacy {
         "Privacy Policy"
     } else {
@@ -622,6 +748,16 @@ pub fn render_legal_page(is_privacy: bool) -> String {
     );
     shell::document(shell::Document {
         title: &format!("{heading} | Personal MCP Hub"),
+        listing: Some(Listing {
+            base_url,
+            path: if is_privacy { "/privacy" } else { "/terms" },
+            description: if is_privacy {
+                "What Personal MCP Hub stores about you, and how your keys are protected."
+            } else {
+                "Terms for using the public and signed-in tools of Personal MCP Hub."
+            },
+            versions: &[],
+        }),
         body: &body,
         ..Default::default()
     })

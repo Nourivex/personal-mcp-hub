@@ -215,9 +215,12 @@ dialog::backdrop { background: rgba(8, 11, 17, .55); }
 .params table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
 .params th, .params td { text-align: left; vertical-align: top; padding: 7px 12px 7px 0; border-top: 1px solid var(--hair); }
 .params th { color: var(--muted); font-weight: 700; border-top: 0; }
+.faq { display: grid; grid-template-columns: 1fr 1fr; gap: 22px 40px; padding: 24px; }
+.faq h3 { font-size: 15px; font-weight: 800; }
+.faq p { margin-top: 4px; color: var(--muted); }
 .foot { border-top: 1px solid var(--hair); padding: 22px 0 36px; color: var(--muted); }
 .foot .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; }
-.foot nav { display: flex; gap: 18px; }
+.foot nav { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .prose { max-width: 720px; display: grid; gap: 12px; color: var(--muted); font-size: 15px; line-height: 1.65; }
 .prose h1, .prose h2, .prose strong { color: var(--text); }
 .prose h2 { margin-top: 14px; }
@@ -246,7 +249,7 @@ dialog[open] { animation: pop .45s var(--spring); }
   .panel, .stats > div { padding: 18px; }
   .hero { grid-template-columns: minmax(0, 1fr); padding-top: 4px; }
   .home { gap: 44px; }
-  .steps, .three, .toolset, .kind { grid-template-columns: minmax(0, 1fr); }
+  .steps, .three, .toolset, .kind, .faq { grid-template-columns: minmax(0, 1fr); }
   .steps li { border-left: 0; border-top: 1px solid var(--hair); padding: 16px 18px; }
   .steps li:first-child { border-top: 0; }
   .bar .tools .btn { padding: 7px 12px; }

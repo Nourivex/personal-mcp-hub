@@ -23,6 +23,10 @@
 - Penyedia AI bisa dihubungkan lewat OpenRouter tanpa menyalin key (OAuth PKCE).
 - GitHub dan Trello bisa dihubungkan sekali klik bila env opsional `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, dan `TRELLO_API_KEY` diisi. Tanpa itu, isi token seperti biasa.
 
+### Mesin Pencari
+- `robots.txt`, `sitemap.xml`, canonical, data terstruktur, dan gambar pratinjau `og.png`.
+- Beranda berbahasa Indonesia punya alamat sendiri di `/id`. Dashboard dan login tidak diindeks.
+
 ### Riset dan Zotero
 - Tool publik baru: `search_papers`, `verify_doi`, `audit_seo_page`.
 - Tool Zotero (library pribadi): cari, koleksi, detail item, daftar pustaka, tambah via DOI, dan catatan. Key disimpan terenkripsi per akun; tool tulis hanya untuk key berizin tulis.

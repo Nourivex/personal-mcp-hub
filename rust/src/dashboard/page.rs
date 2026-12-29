@@ -613,6 +613,7 @@ pub(super) fn render(page: &DashboardPage<'_>) -> String {
     );
     shell::document(shell::Document {
         title: "Dashboard | Personal MCP Hub",
+        listing: None,
         head: VIEW_INIT_SCRIPT,
         body: &body,
         script: PAGE_JS,

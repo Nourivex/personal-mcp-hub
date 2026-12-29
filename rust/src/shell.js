@@ -16,6 +16,9 @@
       applyLang(next);
     });
   });
+  all('a[hreflang]', function (a) {
+    a.addEventListener('click', function () { localStorage.setItem('mcp-lang', a.hreflang); });
+  });
   all('#theme-toggle', function (b) {
     b.addEventListener('click', function () {
       var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';

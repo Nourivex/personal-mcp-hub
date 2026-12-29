@@ -19,13 +19,23 @@ use crate::mcp::transport::{
 };
 use crate::oauth::{oauth_routes, resolve_bearer_principal, timing_safe_equal_str};
 use crate::principal::Principal;
-use crate::public_page::{render_legal_page, render_public_home_page};
+use crate::public_page::{
+    render_legal_page, render_public_home_page, render_robots, render_sitemap,
+};
 use crate::services::public_catalog::{UsageLogEntry, detect_client_label};
 use crate::services::rate_limit::{RateLimitResult, extract_client_ip, hash_ip};
 use crate::services::telegram_bot::{TelegramUpdatePayload, handle_telegram_webhook_update};
 use crate::state::AppState;
 
 async fn home_handler(State(state): State<Arc<AppState>>) -> Response {
+    home(&state, false).await
+}
+
+async fn home_id_handler(State(state): State<Arc<AppState>>) -> Response {
+    home(&state, true).await
+}
+
+async fn home(state: &AppState, indonesian: bool) -> Response {
     let mem_total = state.usage.summary().total_requests;
     let (persistent_total, unique_users) = if let Some(cached) = state.cache.get("stats:persistent") {
         let parts: Vec<&str> = cached.split(':').collect();
@@ -52,15 +62,34 @@ async fn home_handler(State(state): State<Arc<AppState>>) -> Response {
         }
     };
 
-    Html(render_public_home_page(&state, persistent_total, unique_users)).into_response()
+    Html(render_public_home_page(
+        state,
+        persistent_total,
+        unique_users,
+        indonesian,
+    ))
+    .into_response()
 }
 
-async fn privacy_handler() -> Response {
-    Html(render_legal_page(true)).into_response()
+async fn privacy_handler(State(state): State<Arc<AppState>>) -> Response {
+    Html(render_legal_page(&state.env.public_base_url, true)).into_response()
 }
 
-async fn terms_handler() -> Response {
-    Html(render_legal_page(false)).into_response()
+async fn terms_handler(State(state): State<Arc<AppState>>) -> Response {
+    Html(render_legal_page(&state.env.public_base_url, false)).into_response()
+}
+
+async fn robots_handler(State(state): State<Arc<AppState>>) -> Response {
+    render_robots(&state.env.public_base_url).into_response()
+}
+
+async fn sitemap_handler(State(state): State<Arc<AppState>>) -> Response {
+    let xml = render_sitemap(&state.env.public_base_url);
+    ([(header::CONTENT_TYPE, "application/xml; charset=utf-8")], xml).into_response()
+}
+
+async fn og_png(State(state): State<Arc<AppState>>) -> Response {
+    serve_public_asset(&state, "og.png", "image/png").await
 }
 
 async fn health_handler() -> Response {
@@ -370,6 +399,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
     Router::new()
         .route("/", get(home_handler))
+        .route("/id", get(home_id_handler))
+        .route("/robots.txt", get(robots_handler))
+        .route("/sitemap.xml", get(sitemap_handler))
+        .route("/og.png", get(og_png))
         .route("/privacy", get(privacy_handler))
         .route("/terms", get(terms_handler))
         .route("/health", get(health_handler))
