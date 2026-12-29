@@ -267,6 +267,11 @@ impl SafeFetcher {
         }
     }
 
+    /// True only for the test seam above, so mocks can speak plain HTTP.
+    pub(crate) fn allows_plain_http(&self) -> bool {
+        !self.test_loopback.is_empty()
+    }
+
     /// Resolve the URL host and reject it if any answer is forbidden.
     pub(crate) async fn resolve_checked(&self, url: &Url) -> Result<Vec<SocketAddr>, FetchError> {
         check_url_shape(url)?;

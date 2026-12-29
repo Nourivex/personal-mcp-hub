@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 use common::{MockDb, read_body_json, read_body_str, setup_app, test_env};
+use personal_mcp_hub::principal::OWNER_VAULT_ID;
 use personal_mcp_hub::app::build_router;
 use personal_mcp_hub::oauth::create_personal_access_token;
 use personal_mcp_hub::services::cache::TtlCache;
@@ -128,12 +129,13 @@ async fn test_zero_friction_public_mcp_and_auth_rejection() {
     assert_eq!(list_resp.status(), StatusCode::OK);
     let body = read_body_json(list_resp).await;
     let tools = body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 20);
 }
 
 #[tokio::test]
 async fn test_authenticated_mcp_lists_all_10_tools() {
-    let (app, state, _) = setup_app(60);
+    let (app, state, db) = setup_app(60);
+    common::connect(&db, OWNER_VAULT_ID, &state.env).await;
     let auth_hdr = format!("Bearer {}", state.env.mcp_secret_token);
 
     let init_resp = app
@@ -173,7 +175,7 @@ async fn test_authenticated_mcp_lists_all_10_tools() {
         .unwrap();
     let body = read_body_json(list_resp).await;
     let tools = body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 26);
+    assert_eq!(tools.len(), 58);
 }
 
 #[tokio::test]
@@ -234,6 +236,7 @@ async fn test_vault_aes_256_gcm_and_masking() {
         n8n_webhook_secret: None,
         github_token: Some("ghp_1234567890abcd".to_string()),
         monitored_urls: Some(vec!["https://a.com".to_string(), "https://b.com".to_string()]),
+        ..Default::default()
     }));
     assert!(view.has_telegram_bot_token);
     assert_eq!(view.telegram_bot_token_masked, "••••••••9876");
@@ -798,7 +801,7 @@ async fn test_utility_tools_world_time_qr_and_youtube_id() {
     assert!(time_res.content[0].text.contains("Asia/Jakarta"));
 
     let (_, state, _) = setup_app(60);
-    let qr_res = generate_qr_code(&state, None, &json!({ "data": "https://nour.web.id", "size": 300 })).await;
+    let qr_res = generate_qr_code(&state, &personal_mcp_hub::principal::Principal::guest(), &json!({ "data": "https://nour.web.id", "size": 300 })).await;
     assert!(qr_res.is_error.is_none());
     assert!(qr_res.content[0].text.contains("300x300"));
 }
@@ -821,7 +824,7 @@ async fn test_stateless_mcp_session_auto_resumes_after_restart() {
     assert_eq!(resp.status(), StatusCode::OK);
     let body = read_body_json(resp).await;
     let tools = body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 20);
 }
 
 #[tokio::test]

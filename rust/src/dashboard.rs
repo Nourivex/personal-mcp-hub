@@ -15,22 +15,31 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use crate::config::EnvConfig;
 use crate::oauth::{
     create_dashboard_session_token, create_google_oauth_state_token, create_personal_access_token,
-    escape_html_attr, hash_token, sanitize_relative_return_to, timing_safe_equal_str,
+    DashboardSession, escape_html_attr, hash_token, sanitize_relative_return_to, timing_safe_equal_str,
     verify_dashboard_session_token, verify_google_oauth_state_token,
 };
-use crate::principal::{ADMIN_EMAIL, OwnerMarker};
+use crate::principal::{ADMIN_EMAIL, AccessLevel, OwnerMarker, Principal};
 use crate::services::db::{NewPersonalToken, PersonalTokenRow};
 use crate::services::telegram_bot::{SendTelegramOptions, send_telegram_message};
 use crate::services::vault::{
-    MaskedUserIntegrationView, UserIntegrationConfig, delete_user_vault_config,
-    get_user_vault_config, save_user_vault_config, to_masked_vault_view,
+    MaskedUserIntegrationView, UserIntegrationConfig, delete_vault, load_vault, save_vault,
+    to_masked_vault_view,
 };
 use crate::state::AppState;
 
+/// GitHub, Vercel and Trello cards.
+mod integrations;
+
 const DASH_SESSION_COOKIE: &str = "mcp_pub_session";
 const NEW_TOKEN_FLASH_COOKIE: &str = "mcp_new_token_flash";
-const CONFIG_NOTICE_COOKIE: &str = "mcp_cfg_notice";
+pub(crate) const CONFIG_NOTICE_COOKIE: &str = "mcp_cfg_notice";
 const GOOGLE_OAUTH_STATE_COOKIE: &str = "mcp_google_oauth_state";
+
+const SAVED_NOTICE: &str = "Settings saved. Reconnect your MCP client if its tool list does not update.";
+const SAVED_NOTICE_ID: &str = "Konfigurasi tersimpan. Sambungkan ulang klien MCP bila daftar tool belum berubah.";
+mod automation;
+
+const NO_VAULT: &str = "This sign-in method has no access to a vault for this address. Sign in with Google or the passkey.";
 
 const SVG_SUN: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>"#;
 const SVG_MOON: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>"#;
@@ -38,7 +47,7 @@ const SVG_GLOBE: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill=
 const SVG_COPY: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"#;
 const SVG_SHIELD: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>"#;
 
-fn build_cookie<'a>(name: &'a str, value: String, env: &EnvConfig, max_age_sec: i64) -> Cookie<'a> {
+pub(crate) fn build_cookie<'a>(name: &'a str, value: String, env: &EnvConfig, max_age_sec: i64) -> Cookie<'a> {
     let mut c = Cookie::new(name, value);
     c.set_http_only(true);
     c.set_same_site(SameSite::Lax);
@@ -52,6 +61,30 @@ fn removal_cookie<'a>(name: &'a str) -> Cookie<'a> {
     let mut c = Cookie::from(name);
     c.set_path("/");
     c
+}
+
+/// The signed-in session with the same owner check as bearer tokens.
+pub(crate) fn dashboard_session(jar: &CookieJar, env: &EnvConfig) -> Option<(DashboardSession, Principal)> {
+    let cookie = jar.get(DASH_SESSION_COOKIE)?;
+    let session = verify_dashboard_session_token(cookie.value(), &env.mcp_secret_token)?;
+    let principal = Principal::resolve(&session.email, session.owner, env);
+    Some((session, principal))
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({ "error": "Unauthorized" })),
+    )
+        .into_response()
+}
+
+fn server_error(message: String) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "error": message })),
+    )
+        .into_response()
 }
 
 fn build_supabase_google_login_url(env: &EnvConfig) -> String {
@@ -71,7 +104,7 @@ fn build_google_login_url(env: &EnvConfig) -> String {
     }
 }
 
-fn parse_form_or_json(headers: &HeaderMap, body: &Bytes) -> HashMap<String, String> {
+pub(crate) fn parse_form_or_json(headers: &HeaderMap, body: &Bytes) -> HashMap<String, String> {
     let ct = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -360,6 +393,7 @@ fn render_google_callback_bridge_html() -> String {
 #[allow(clippy::too_many_arguments)]
 fn render_dashboard_html(
     email: &str,
+    level: AccessLevel,
     state: &AppState,
     tokens: &[PersonalTokenRow],
     vault_view: &MaskedUserIntegrationView,
@@ -367,6 +401,7 @@ fn render_dashboard_html(
     new_token: Option<&str>,
     notice: Option<&str>,
     error: Option<&str>,
+    extra_cards: &str,
 ) -> String {
     let usage = state.usage.summary();
     let mcp_url = format!("{}/mcp", state.env.public_base_url);
@@ -385,13 +420,23 @@ fn render_dashboard_html(
         ))
         .unwrap_or_default();
 
+    let (level_key, level_en, level_id) = match level {
+        AccessLevel::Owner => ("owner", "Access: Owner", "Akses: Owner"),
+        _ => ("user", "Access: Login", "Akses: Login"),
+    };
+
     let notice_box = notice
         .map(|n| {
             let is_err = n.to_lowercase().contains("failed") || n.to_lowercase().contains("gagal");
             if is_err {
                 format!(r#"<div style="background:var(--err-bg);border:1px solid var(--err-border);color:var(--err-text);padding:11px 14px;border-radius:11px;margin-bottom:16px;font-size:12.5px;font-weight:500;">{}</div>"#, escape_html_attr(n))
             } else {
-                format!(r#"<div style="background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok-text);padding:11px 14px;border-radius:11px;margin-bottom:16px;font-size:12.5px;font-weight:500;">{}</div>"#, escape_html_attr(n))
+                let translated = if n == SAVED_NOTICE {
+                    format!(r#" data-i18n-en="{SAVED_NOTICE}" data-i18n-id="{SAVED_NOTICE_ID}""#)
+                } else {
+                    String::new()
+                };
+                format!(r#"<div{translated} style="background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok-text);padding:11px 14px;border-radius:11px;margin-bottom:16px;font-size:12.5px;font-weight:500;">{}</div>"#, escape_html_attr(n))
             }
         })
         .unwrap_or_default();
@@ -527,6 +572,7 @@ fn render_dashboard_html(
     };
 
     let client_script = i18n_client_script();
+    let zotero_card = crate::research::dashboard::zotero_card(&vault_view.zotero);
 
     format!(
         r##"<!DOCTYPE html>
@@ -589,6 +635,7 @@ fn render_dashboard_html(
           <div class="avatar" style="width:26px;height:26px;border-radius:7px;font-size:12px;">{avatar_char}</div>
           <span style="font-size:12px;font-weight:600;">{email_attr}</span>
         </div>
+        <span class="badge badge-ok" data-access-level="{level_key}" data-i18n-en="{level_en}" data-i18n-id="{level_id}">{level_en}</span>
         <button id="lang-toggle" type="button" class="btn btn-sm" onclick="toggleLang()">{SVG_GLOBE} <span id="lang-label">EN</span></button>
         <button id="theme-toggle" type="button" class="btn btn-sm" onclick="toggleTheme()"></button>
         <a href="/" class="btn btn-sm" data-i18n-en="Public Home" data-i18n-id="Beranda">Public Home</a>
@@ -718,6 +765,10 @@ fn render_dashboard_html(
         </section>
       </div>
 
+      {automation_cards}
+      {extra_cards}
+      {zotero_card}
+
       <section class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
           <h2 style="margin:0;" data-i18n-en="Live Request &amp; Tool Telemetry" data-i18n-id="Telemetri Request &amp; Tool Live">Live Request &amp; Tool Telemetry</h2>
@@ -744,6 +795,7 @@ fn render_dashboard_html(
   </script>
 </body>
 </html>"##,
+        automation_cards = automation::cards(vault_view),
         email_attr = escape_html_attr(email),
         mcp_url_attr = escape_html_attr(&mcp_url),
         mcp_oauth_url_attr = escape_html_attr(&mcp_oauth_url),
@@ -762,11 +814,9 @@ async fn dashboard_get(
     jar: CookieJar,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let session = jar
-        .get(DASH_SESSION_COOKIE)
-        .and_then(|c| verify_dashboard_session_token(c.value(), &state.env.mcp_secret_token));
+    let session = dashboard_session(&jar, &state.env);
 
-    let Some(session) = session else {
+    let Some((session, principal)) = session else {
         let show_admin = q.get("admin").map(String::as_str) == Some("1");
         let auth_error = q.get("auth_error").map(String::as_str);
         return Html(render_auth_page(
@@ -792,25 +842,31 @@ async fn dashboard_get(
     let mut tokens = Vec::new();
     let mut vault_view = to_masked_vault_view(None);
     let mut db_error: Option<String> = None;
+    let mut extra_cards = String::new();
 
     let (tok_res, cfg_res, stats_res) = tokio::join!(
         state.db.list_personal_tokens(&session.email),
-        get_user_vault_config(state.db.as_ref(), Some(&session.email), &state.env),
+        load_vault(state.db.as_ref(), &principal, &state.env),
         state.db.get_persistent_usage_stats(),
     );
     match (tok_res, cfg_res) {
         (Ok(toks), Ok(cfg)) => {
             tokens = toks;
             vault_view = to_masked_vault_view(cfg.as_ref());
+            extra_cards = integrations::cards(cfg.as_ref());
         }
         (Err(e), _) | (_, Err(e)) => {
             db_error = Some(e);
         }
     }
+    if principal.vault_id().is_none() {
+        db_error = Some(NO_VAULT.to_string());
+    }
     let persistent_total = stats_res.map(|(t, _)| t).unwrap_or(0);
 
     let html = render_dashboard_html(
         &session.email,
+        principal.level(),
         &state,
         &tokens,
         &vault_view,
@@ -818,6 +874,7 @@ async fn dashboard_get(
         new_token.as_deref(),
         notice.as_deref(),
         db_error.as_deref(),
+        &extra_cards,
     );
 
     (jar, Html(html)).into_response()
@@ -1390,30 +1447,22 @@ async fn dashboard_config_save(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(session) = jar
-        .get(DASH_SESSION_COOKIE)
-        .and_then(|c| verify_dashboard_session_token(c.value(), &state.env.mcp_secret_token))
-    else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "Unauthorized" })),
-        )
-            .into_response();
+    let Some((_, principal)) = dashboard_session(&jar, &state.env) else {
+        return unauthorized();
     };
 
+    if principal.vault_id().is_none() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": NO_VAULT })),
+        )
+            .into_response();
+    }
     let input = parse_form_or_json(&headers, &body);
     // An unreadable vault is not an empty one: saving over it would destroy secrets.
-    let existing = match get_user_vault_config(state.db.as_ref(), Some(&session.email), &state.env)
-        .await
-    {
+    let existing = match load_vault(state.db.as_ref(), &principal, &state.env).await {
         Ok(cfg) => cfg.unwrap_or_default(),
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": format!("Settings not saved: {e}") })),
-            )
-                .into_response();
-        }
+        Err(e) => return server_error(format!("Settings not saved: {e}")),
     };
 
     let new_tg_token = input
@@ -1458,14 +1507,14 @@ async fn dashboard_config_save(
         n8n_webhook_secret: new_n8n_secret.or(existing.n8n_webhook_secret),
         github_token: new_gh_token.or(existing.github_token),
         monitored_urls: Some(monitored_urls),
+        automation: existing.automation,
+        developer: existing.developer,
+        // Managed by their own forms.
+        zotero: existing.zotero,
     };
 
-    if let Err(e) = save_user_vault_config(state.db.as_ref(), &session.email, &updated, &state.env).await {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+    if let Err(e) = save_vault(state.db.as_ref(), &principal, &updated, &state.env).await {
+        return server_error(e);
     }
 
     let accept = headers
@@ -1482,7 +1531,7 @@ async fn dashboard_config_save(
 
     let jar = jar.add(build_cookie(
         CONFIG_NOTICE_COOKIE,
-        "Settings encrypted and saved successfully.".to_string(),
+        SAVED_NOTICE.to_string(),
         &state.env,
         60,
     ));
@@ -1493,23 +1542,14 @@ async fn dashboard_config_test_telegram(
     State(state): State<Arc<AppState>>,
     jar: CookieJar,
 ) -> Response {
-    let Some(session) = jar
-        .get(DASH_SESSION_COOKIE)
-        .and_then(|c| verify_dashboard_session_token(c.value(), &state.env.mcp_secret_token))
-    else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "Unauthorized" })),
-        )
-            .into_response();
+    let Some((session, principal)) = dashboard_session(&jar, &state.env) else {
+        return unauthorized();
     };
 
-    let cfg = get_user_vault_config(state.db.as_ref(), Some(&session.email), &state.env)
-        .await
-        .ok()
-        .flatten();
+    let cfg = load_vault(state.db.as_ref(), &principal, &state.env).await;
+    let unreadable = cfg.is_err();
 
-    let notice = match cfg {
+    let notice = match cfg.ok().flatten() {
         Some(c)
             if c.telegram_bot_token.as_deref().is_some_and(|s| !s.is_empty())
                 && c.telegram_chat_id.as_deref().is_some_and(|s| !s.is_empty()) =>
@@ -1535,6 +1575,7 @@ async fn dashboard_config_test_telegram(
                 Err(e) => format!("Failed to send Telegram test: {e}"),
             }
         }
+        _ if unreadable => "Telegram test failed: the vault could not be read.".to_string(),
         _ => "Telegram test failed: Telegram Bot Token and Chat ID are not configured.".to_string(),
     };
 
@@ -1547,18 +1588,20 @@ async fn dashboard_config_delete(
     jar: CookieJar,
     headers: HeaderMap,
 ) -> Response {
-    let Some(session) = jar
-        .get(DASH_SESSION_COOKIE)
-        .and_then(|c| verify_dashboard_session_token(c.value(), &state.env.mcp_secret_token))
-    else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "Unauthorized" })),
-        )
-            .into_response();
+    let Some((_, principal)) = dashboard_session(&jar, &state.env) else {
+        return unauthorized();
     };
 
-    let _ = delete_user_vault_config(state.db.as_ref(), &session.email).await;
+    if principal.vault_id().is_none() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": NO_VAULT })),
+        )
+            .into_response();
+    }
+    if let Err(e) = delete_vault(state.db.as_ref(), &principal, &state.env).await {
+        return server_error(format!("Settings not deleted: {e}"));
+    }
 
     let accept = headers
         .get(header::ACCEPT)
@@ -1583,15 +1626,8 @@ async fn dashboard_tokens_create(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(session) = jar
-        .get(DASH_SESSION_COOKIE)
-        .and_then(|c| verify_dashboard_session_token(c.value(), &state.env.mcp_secret_token))
-    else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "Unauthorized" })),
-        )
-            .into_response();
+    let Some((session, _)) = dashboard_session(&jar, &state.env) else {
+        return unauthorized();
     };
 
     let input = parse_form_or_json(&headers, &body);
@@ -1646,15 +1682,8 @@ async fn dashboard_tokens_revoke(
     headers: HeaderMap,
     Path(id_str): Path<String>,
 ) -> Response {
-    let Some(session) = jar
-        .get(DASH_SESSION_COOKIE)
-        .and_then(|c| verify_dashboard_session_token(c.value(), &state.env.mcp_secret_token))
-    else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "Unauthorized" })),
-        )
-            .into_response();
+    let Some((session, _)) = dashboard_session(&jar, &state.env) else {
+        return unauthorized();
     };
 
     let Ok(token_id) = id_str.parse::<i64>() else {
@@ -1691,6 +1720,7 @@ async fn dashboard_tokens_revoke(
 
 pub fn dashboard_routes() -> Router<Arc<AppState>> {
     Router::new()
+        .merge(crate::research::dashboard::routes())
         .route("/dashboard", get(dashboard_get))
         .route("/dashboard/auth/google", get(dashboard_google_oauth_start))
         .route(
@@ -1709,4 +1739,6 @@ pub fn dashboard_routes() -> Router<Arc<AppState>> {
         .route("/dashboard/config/delete", post(dashboard_config_delete))
         .route("/dashboard/tokens", post(dashboard_tokens_create))
         .route("/dashboard/tokens/{id}/revoke", post(dashboard_tokens_revoke))
+        .merge(automation::routes())
+        .merge(integrations::routes())
 }

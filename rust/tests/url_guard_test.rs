@@ -12,6 +12,7 @@ use axum::Router;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{any, get};
+use personal_mcp_hub::principal::Principal;
 use personal_mcp_hub::config::EnvConfig;
 use personal_mcp_hub::services::db::SupabaseDb;
 use personal_mcp_hub::services::security::{
@@ -448,7 +449,7 @@ async fn tools_refuse_internal_urls_with_the_production_policy() {
         assert_eq!(result.is_error, Some(true), "{}", text(&result));
         assert!(text(&result).contains("Akses ditolak"), "{}", text(&result));
     }
-    let health = infra::check_services_health(&state, None, &url).await;
+    let health = infra::check_services_health(&state, &Principal::guest(), &url).await;
     let body: Value = serde_json::from_str(text(&health)).unwrap();
     assert_eq!(body["results"][0]["ok"], false);
     assert!(body["results"][0]["ssl"].is_null());
@@ -521,7 +522,7 @@ async fn tls_check_connects_only_to_validated_addresses() {
     let state = test_state();
     let args = json!({ "url": format!("https://tls.test:{}/", addr.port()) });
     let result =
-        infra::check_services_health_with(&fetcher(resolver, &[addr]), &state, None, &args).await;
+        infra::check_services_health_with(&fetcher(resolver, &[addr]), &state, &Principal::guest(), &args).await;
     let body: Value = serde_json::from_str(text(&result)).unwrap();
     assert_eq!(body["results"][0]["ssl"]["valid"], false);
     // One connection for the HTTP request, one for the certificate check.
@@ -614,9 +615,9 @@ async fn fixed_host_tools_reject_values_that_rewrite_the_path() {
 async fn health_check_rejects_too_many_targets() {
     let state = test_state();
     let targets = |n: usize| json!({ "targets": vec!["http://127.0.0.1:1/"; n] });
-    let refused = infra::check_services_health(&state, None, &targets(21)).await;
+    let refused = infra::check_services_health(&state, &Principal::guest(), &targets(21)).await;
     assert_eq!(refused.is_error, Some(true), "{}", text(&refused));
-    let accepted = infra::check_services_health(&state, None, &targets(20)).await;
+    let accepted = infra::check_services_health(&state, &Principal::guest(), &targets(20)).await;
     let body: Value = serde_json::from_str(text(&accepted)).unwrap();
     assert_eq!(body["results"].as_array().unwrap().len(), 20);
 }

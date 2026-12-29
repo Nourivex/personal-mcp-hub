@@ -103,6 +103,14 @@ impl IpRateLimiter {
         }
     }
 
+    /// Give back a hit that turned out not to count. `reset_at_ms` names the window.
+    pub fn refund(&self, key: &str, reset_at_ms: u64) {
+        let mut guard = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = guard.get_mut(key).filter(|b| b.reset_at_ms == reset_at_ms) {
+            b.count = b.count.saturating_sub(1);
+        }
+    }
+
     pub fn reset(&self) {
         let mut guard = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         guard.clear();

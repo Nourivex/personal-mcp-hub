@@ -1,5 +1,9 @@
+pub mod ai;
+pub mod automation;
 pub mod infra;
+pub mod n8n;
 pub mod news;
+pub mod personal;
 pub mod storage;
 pub mod telegram;
 pub mod utility;

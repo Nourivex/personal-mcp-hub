@@ -3,6 +3,9 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
+use crate::tools::automation as auto;
+use crate::tools::personal::catalog as personal;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolParamDoc {
     pub name: &'static str,
@@ -17,6 +20,7 @@ pub struct ToolParamDoc {
 pub enum ToolAccess {
     Public,
     Authenticated,
+    Owner,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -291,7 +295,7 @@ pub const MCP_TOOL_CATALOG: &[PublicToolDoc] = &[
         name: "send_telegram_digest",
         category: "Telegram (Private)",
         access: ToolAccess::Authenticated,
-        description: "Mengirim ringkasan berita atau notifikasi HTML ke Telegram pemilik dengan auto-chunking dan deduplikasi.",
+        description: "Mengirim ringkasan berita atau notifikasi HTML ke Telegram milik akun Anda dengan auto-chunking dan deduplikasi.",
         params: &[
             ToolParamDoc {
                 name: "title",
@@ -319,7 +323,7 @@ pub const MCP_TOOL_CATALOG: &[PublicToolDoc] = &[
     PublicToolDoc {
         name: "get_telegram_inbox",
         category: "Telegram (Private)",
-        access: ToolAccess::Authenticated,
+        access: ToolAccess::Owner,
         description: "Membaca pesan masuk dari bot Telegram pribadi.",
         params: &[
             ToolParamDoc {
@@ -336,6 +340,29 @@ pub const MCP_TOOL_CATALOG: &[PublicToolDoc] = &[
                 default_value: Some("10"),
                 description: "Maksimum pesan",
             },
+        ],
+    },
+    PublicToolDoc {
+        name: "send_telegram_photo",
+        category: "Telegram (Private)",
+        access: ToolAccess::Authenticated,
+        description: "Mengirim gambar (URL atau base64) ke Telegram milik akun Anda.",
+        params: &[
+            ToolParamDoc { name: "photo_url", param_type: "string (URL)", required: false, default_value: None, description: "URL gambar (atau base64_data)" },
+            ToolParamDoc { name: "base64_data", param_type: "string", required: false, default_value: None, description: "Data gambar base64" },
+            ToolParamDoc { name: "caption", param_type: "string", required: false, default_value: None, description: "Keterangan" },
+        ],
+    },
+    PublicToolDoc {
+        name: "send_telegram_document",
+        category: "Telegram (Private)",
+        access: ToolAccess::Authenticated,
+        description: "Mengirim file teks atau dokumen ke Telegram milik akun Anda.",
+        params: &[
+            ToolParamDoc { name: "filename", param_type: "string", required: true, default_value: None, description: "Nama file" },
+            ToolParamDoc { name: "content", param_type: "string", required: false, default_value: None, description: "Isi teks (atau base64_data)" },
+            ToolParamDoc { name: "base64_data", param_type: "string", required: false, default_value: None, description: "Isi file base64" },
+            ToolParamDoc { name: "caption", param_type: "string", required: false, default_value: None, description: "Keterangan" },
         ],
     },
     PublicToolDoc {
@@ -455,6 +482,41 @@ pub const MCP_TOOL_CATALOG: &[PublicToolDoc] = &[
             },
         ],
     },
+    // n8n API and AI provider
+    auto::LIST_N8N_WORKFLOWS,
+    auto::GET_N8N_WORKFLOW,
+    auto::CREATE_N8N_WORKFLOW,
+    auto::UPDATE_N8N_WORKFLOW,
+    auto::SET_N8N_WORKFLOW_STATUS,
+    auto::LIST_N8N_EXECUTIONS,
+    auto::RETRY_N8N_EXECUTION,
+    auto::ASK_AI_MODEL,
+    auto::SUMMARIZE_URL,
+    auto::ANALYZE_IMAGE_URL,
+    // Personal tools
+    personal::SAVE_MEMORY,
+    personal::SEARCH_MEMORY,
+    personal::DELETE_MEMORY,
+    personal::SEARCH_BLUEPRINTS,
+    personal::CREATE_REMINDER,
+    personal::LIST_REMINDERS,
+    personal::CANCEL_REMINDER,
+    personal::GITHUB_LIST_ACTIVITY,
+    personal::GITHUB_READ_FILE,
+    personal::GITHUB_CREATE_ISSUE,
+    personal::GET_DEPLOY_STATUS,
+    personal::LIST_TRELLO_CARDS,
+    personal::CREATE_TRELLO_CARD,
+    // Research tools (src/research/catalog.rs)
+    crate::research::catalog::SEARCH_PAPERS,
+    crate::research::catalog::VERIFY_DOI,
+    crate::research::catalog::AUDIT_SEO_PAGE,
+    crate::research::catalog::SEARCH_ZOTERO,
+    crate::research::catalog::LIST_ZOTERO_COLLECTIONS,
+    crate::research::catalog::GET_ZOTERO_ITEM,
+    crate::research::catalog::EXPORT_ZOTERO_BIBLIOGRAPHY,
+    crate::research::catalog::ADD_ZOTERO_BY_DOI,
+    crate::research::catalog::ADD_ZOTERO_NOTE,
 ];
 
 #[derive(Debug, Clone, Serialize)]

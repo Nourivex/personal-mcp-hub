@@ -13,7 +13,30 @@
 - `check_services_health` menerima maksimal 20 target per panggilan. Error Telegram tidak lagi memuat token bot.
 - Notifikasi blueprint pengguna memakai bot Telegram miliknya. Kegagalan notifikasi tidak menggagalkan penyimpanan.
 
+### Riset dan Zotero
+- Tool publik baru: `search_papers`, `verify_doi`, `audit_seo_page`.
+- Tool Zotero (library pribadi): cari, koleksi, detail item, daftar pustaka, tambah via DOI, dan catatan. Key disimpan terenkripsi per akun; tool tulis hanya untuk key berizin tulis.
+- Env opsional baru: `OPENALEX_API_KEY`, `CROSSREF_MAILTO`. `dom_query` menjadi dependensi langsung (sudah ada lewat `dom_smoothie`).
+
+### Akses Bertingkat
+- Semua email di `OWNER_EMAILS` dan passkey memakai satu vault Owner bersama. Baris lama per email tetap dibaca sebagai cadangan sampai Owner menyimpan.
+- Rate limit User dan Owner dihitung per akun. Token tidak valid dibatasi per IP.
+- Session MCP dan stream SSE dibatasi jumlahnya.
+- Tool Telegram dan n8n hanya terdaftar setelah integrasinya diisi. Pesan penolakan menjelaskan apakah perlu login atau khusus Owner.
+- Halaman publik membandingkan akses Tamu dan Login. Dashboard menampilkan tingkat akses.
+
+### n8n API dan Penyedia AI
+- 7 tool n8n memakai instance dan API key milik akun. Buat dan ubah selalu menjadi draft. Workflow aktif hanya diubah jika instance terbukti mendukung `publishIfActive`.
+- 3 tool AI (`ask_ai_model`, `summarize_url`, `analyze_image_url`) lewat Gemini, OpenAI, atau REST API kompatibel OpenAI dengan key milik pengguna.
+- Key terikat ke origin instance n8n atau ke penyedia dan base URL. Dashboard menambah kartu simpan, tes koneksi, dan putuskan.
+
+### Memori, Pengingat, dan Integrasi Developer
+- Tool memori, `search_blueprints`, pengingat Telegram, GitHub, status deploy Vercel, dan Trello (13 tool).
+- Kartu dashboard GitHub, Vercel, dan Trello dengan tes koneksi dan putuskan.
+- Jalankan `supabase/migrations/20261229_03_memories_reminders.sql` sebelum deploy (aman dengan kode lama dan aman diulang).
+
 ### Perlu Tindakan
+- Email Owner yang masuk tanpa bukti Owner (misalnya login Google lewat Supabase) tidak lagi mendapat vault. Gunakan direct Google OAuth atau passkey.
 - Token lama berlaku sebagai User. Owner harus login ulang atau membuat token baru untuk mendapat akses Owner.
 
 ---

@@ -2,11 +2,11 @@ use crate::oauth::escape_html_attr;
 use crate::services::public_catalog::{MCP_TOOL_CATALOG, ToolAccess};
 use crate::state::AppState;
 
-struct LocalizedToolCopy {
-    en_title: &'static str,
-    id_title: &'static str,
-    en_desc: &'static str,
-    id_desc: &'static str,
+pub(crate) struct LocalizedToolCopy {
+    pub(crate) en_title: &'static str,
+    pub(crate) id_title: &'static str,
+    pub(crate) en_desc: &'static str,
+    pub(crate) id_desc: &'static str,
 }
 
 fn tool_copy(name: &str) -> Option<LocalizedToolCopy> {
@@ -119,6 +119,18 @@ fn tool_copy(name: &str) -> Option<LocalizedToolCopy> {
             en_desc: "Send formatted HTML summaries or notifications directly to your personal Telegram.",
             id_desc: "Mengirim ringkasan berita atau notifikasi HTML ke Telegram pribadi Anda.",
         }),
+        "send_telegram_photo" => Some(LocalizedToolCopy {
+            en_title: "Send Photo to Telegram",
+            id_title: "Kirim Gambar ke Telegram",
+            en_desc: "Send an image (URL or base64) to your own Telegram.",
+            id_desc: "Mengirim gambar (URL atau base64) ke Telegram milik Anda.",
+        }),
+        "send_telegram_document" => Some(LocalizedToolCopy {
+            en_title: "Send Document to Telegram",
+            id_title: "Kirim Dokumen ke Telegram",
+            en_desc: "Send a text file or document to your own Telegram.",
+            id_desc: "Mengirim file teks atau dokumen ke Telegram milik Anda.",
+        }),
         "get_telegram_inbox" => Some(LocalizedToolCopy {
             en_title: "Read Telegram Bot Inbox",
             id_title: "Baca Pesan Masuk dari Bot Telegram",
@@ -155,7 +167,16 @@ fn tool_copy(name: &str) -> Option<LocalizedToolCopy> {
             en_desc: "Read the full Markdown content of a saved blueprint by slug and optional version.",
             id_desc: "Membaca isi Markdown lengkap dari blueprint tersimpan berdasarkan slug.",
         }),
-        _ => None,
+        _ => crate::tools::automation::page_copy(name)
+            .map(|[a, b, c, d]| (a, b, c, d))
+            .or_else(|| crate::tools::personal::catalog::page_copy(name))
+            .map(|(en_title, id_title, en_desc, id_desc)| LocalizedToolCopy {
+                en_title,
+                id_title,
+                en_desc,
+                id_desc,
+            })
+            .or_else(|| crate::research::catalog::tool_copy(name)),
     }
 }
 
@@ -207,14 +228,17 @@ pub fn render_public_home_page(
 
         let access_key = match tool.access {
             ToolAccess::Public => "public",
-            ToolAccess::Authenticated => "authenticated",
+            ToolAccess::Authenticated | ToolAccess::Owner => "authenticated",
         };
         let badge = match tool.access {
             ToolAccess::Public => {
-                r#"<span class="badge badge-ok" data-i18n-en="Public" data-i18n-id="Publik">Public</span>"#
+                r#"<span class="badge badge-ok" data-i18n-en="Guest" data-i18n-id="Tamu">Guest</span>"#
             }
             ToolAccess::Authenticated => {
-                r#"<span class="badge badge-auth" data-i18n-en="Bearer / OAuth" data-i18n-id="Bearer / OAuth">Bearer / OAuth</span>"#
+                r#"<span class="badge badge-auth" data-i18n-en="Login" data-i18n-id="Login">Login</span>"#
+            }
+            ToolAccess::Owner => {
+                r#"<span class="badge badge-auth" data-i18n-en="Owner only" data-i18n-id="Khusus Owner">Owner only</span>"#
             }
         };
 
@@ -651,6 +675,22 @@ pub fn render_public_home_page(
       </div>
     </section>
 
+    <section class="card" style="margin-top:18px;">
+      <h2 data-i18n-en="Guest or Login" data-i18n-id="Tamu atau Login">Guest or Login</h2>
+      <div class="steps">
+        <div class="step">
+          <span class="badge badge-ok" data-i18n-en="Guest" data-i18n-id="Tamu">Guest</span>
+          <strong style="display:block;margin:8px 0 4px;">{guest_count} Tools</strong>
+          <span class="muted" style="font-size:13px;" data-i18n-en="No account needed. Public research, web and utility tools. Limited per IP address." data-i18n-id="Tanpa akun. Tool publik untuk riset, web, dan utilitas. Batas per alamat IP.">No account needed. Public research, web and utility tools. Limited per IP address.</span>
+        </div>
+        <div class="step">
+          <span class="badge badge-auth" data-i18n-en="Login" data-i18n-id="Login">Login</span>
+          <strong style="display:block;margin:8px 0 4px;" data-i18n-en="Guest tools plus your own data" data-i18n-id="Tool tamu ditambah data Anda">Guest tools plus your own data</strong>
+          <span class="muted" style="font-size:13px;" data-i18n-en="Private blueprints and news history. Telegram and n8n tools appear after you connect your own in the Dashboard. Limited per account." data-i18n-id="Blueprint dan riwayat berita pribadi. Tool Telegram dan n8n muncul setelah milik Anda dihubungkan di Dashboard. Batas per akun.">Private blueprints and news history. Telegram and n8n tools appear after you connect your own in the Dashboard. Limited per account.</span>
+        </div>
+      </div>
+    </section>
+
     <section>
       <div class="tools-toolbar">
         <div>
@@ -658,8 +698,8 @@ pub fn render_public_home_page(
         </div>
         <div class="filter-group">
           <button type="button" class="filter-btn active" onclick="filterTools('all', this)" data-i18n-en="All ({tool_count})" data-i18n-id="Semua ({tool_count})">All ({tool_count})</button>
-          <button type="button" class="filter-btn" onclick="filterTools('public', this)" data-i18n-en="Public" data-i18n-id="Publik">Public</button>
-          <button type="button" class="filter-btn" onclick="filterTools('authenticated', this)" data-i18n-en="Private" data-i18n-id="Privat">Private</button>
+          <button type="button" class="filter-btn" onclick="filterTools('public', this)" data-i18n-en="Guest" data-i18n-id="Tamu">Guest</button>
+          <button type="button" class="filter-btn" onclick="filterTools('authenticated', this)" data-i18n-en="Login" data-i18n-id="Login">Login</button>
           <div class="search-wrap">
             {SVG_SEARCH}
             <input id="tool-search" type="search" placeholder="Filter tools..." oninput="applyToolFilters()" />
@@ -777,6 +817,10 @@ pub fn render_public_home_page(
         claude_cmd = escape_html_attr(&claude_code_cmd),
         cursor_cfg = escape_html_attr(&cursor_config),
         tool_count = MCP_TOOL_CATALOG.len(),
+        guest_count = MCP_TOOL_CATALOG
+            .iter()
+            .filter(|t| t.access == ToolAccess::Public)
+            .count(),
     )
 }
 

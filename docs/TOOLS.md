@@ -1,6 +1,6 @@
-# Referensi Lengkap MCP Tools (26 Tools)
+# Referensi Lengkap MCP Tools (58 Tools)
 
-Personal MCP Hub menyediakan **17 tool publik** (dapat diakses tanpa autentikasi melalui `/mcp`) dan **9 tool privat** (aktif saat menyertakan `Authorization: Bearer <token>` atau melalui `/mcp/oauth`).
+Personal MCP Hub menyediakan **20 tool publik** (Tamu, tanpa login lewat `/mcp`) dan **38 tool login** (`Authorization: Bearer <token>` atau `/mcp/oauth`).
 
 ---
 
@@ -142,7 +142,9 @@ Mengecek kerentanan keamanan (CVE/GHSA) pada paket `npm`, `PyPI`, `crates.io`, `
 
 ## B. Authenticated Personal Tools (Bearer / OAuth)
 
-### 6. `check_news_history`
+Tool Telegram (`send_telegram_digest`, `send_telegram_photo`, `send_telegram_document`, `get_telegram_inbox`) dan `trigger_n8n_webhook` baru muncul di `tools/list` setelah Telegram atau n8n milik akun dihubungkan di `/dashboard`. Sambungkan ulang klien MCP bila daftarnya belum berubah. `get_telegram_inbox` khusus Owner.
+
+### 18. `check_news_history`
 Mengecek riwayat berita yang sudah dikirim ke Telegram dalam `N` hari terakhir di Supabase (`mcp_sent_news_history`) untuk mencegah duplikasi.
 
 | Parameter | Tipe | Wajib | Default | Deskripsi |
@@ -150,7 +152,7 @@ Mengecek riwayat berita yang sudah dikirim ke Telegram dalam `N` hari terakhir d
 | `days` | `integer` (`1..30`) | Tidak | `7` | Rentang hari ke belakang |
 | `keyword` | `string` | Tidak | - | Kata kunci filter opsional |
 
-### 7. `trigger_n8n_webhook`
+### 19. `trigger_n8n_webhook`
 Mengirim payload JSON ke workflow n8n menggunakan `n8n_webhook_base_url` dan `n8n_webhook_secret` (`X-Webhook-Secret`) dari vault `/dashboard`.
 
 | Parameter | Tipe | Wajib | Default | Deskripsi |
@@ -158,7 +160,7 @@ Mengirim payload JSON ke workflow n8n menggunakan `n8n_webhook_base_url` dan `n8
 | `webhook_path` | `string` | **Ya** | - | Path/ID webhook atau URL penuh |
 | `payload` | `object` | **Ya** | - | Payload JSON yang dikirim |
 
-### 8. `send_telegram_digest`
+### 20. `send_telegram_digest`
 Mengirim pesan/ringkasan HTML ke Telegram pribadi pengguna (dari vault `/dashboard`) dengan sanitasi tag HTML Telegram, auto-chunking (`<= 4000` karakter), retry backoff, dan pencatatan `news_items` opsional ke `mcp_sent_news_history`.
 
 | Parameter | Tipe | Wajib | Default | Deskripsi |
@@ -169,8 +171,8 @@ Mengirim pesan/ringkasan HTML ke Telegram pribadi pengguna (dari vault `/dashboa
 | `disable_preview` | `boolean` | Tidak | `true` | Nonaktifkan preview tautan |
 | `news_items` | `Array<{url, title}>` | Tidak | - | Daftar berita untuk deduplikasi |
 
-### 9. `get_telegram_inbox`
-Membaca pesan masuk dari pengguna di bot Telegram yang tersimpan di `mcp_telegram_inbox`.
+### 21. `get_telegram_inbox`
+**Khusus Owner.** Membaca pesan masuk dari pengguna di bot Telegram yang tersimpan di `mcp_telegram_inbox`.
 
 | Parameter | Tipe | Wajib | Default | Deskripsi |
 | :--- | :--- | :---: | :--- | :--- |
@@ -178,7 +180,7 @@ Membaca pesan masuk dari pengguna di bot Telegram yang tersimpan di `mcp_telegra
 | `limit` | `integer` (`1..50`) | Tidak | `10` | Jumlah maksimum pesan |
 | `mark_as_read` | `boolean` | Tidak | `true` | Tandai pesan sebagai sudah dibaca |
 
-### 10. `send_telegram_photo`
+### 22. `send_telegram_photo`
 Mengirim gambar (via `photo_url` atau `base64_data`) ke Telegram pribadi pengguna.
 
 | Parameter | Tipe | Wajib | Default | Deskripsi |
@@ -188,7 +190,7 @@ Mengirim gambar (via `photo_url` atau `base64_data`) ke Telegram pribadi penggun
 | `caption` | `string` | Tidak | - | Caption HTML opsional |
 | `disable_notification` | `boolean` | Tidak | `false` | Kirim tanpa suara notifikasi |
 
-### 11. `send_telegram_document`
+### 23. `send_telegram_document`
 Mengirim file teks/kode/dokumen (via `content` atau `base64_data`) ke Telegram pribadi pengguna.
 
 | Parameter | Tipe | Wajib | Default | Deskripsi |
@@ -198,7 +200,7 @@ Mengirim file teks/kode/dokumen (via `content` atau `base64_data`) ke Telegram p
 | `base64_data` | `string` | Salah satu | - | Isi file dalam format base64 |
 | `caption` | `string` | Tidak | - | Caption HTML opsional |
 
-### 12. `save_project_blueprint`
+### 24. `save_project_blueprint`
 Menyimpan dokumen blueprint Markdown ke Supabase (`mcp_project_blueprints`) dengan penomoran versi otomatis (`v1`, `v2`, ...) dan notifikasi Telegram opsional.
 
 | Parameter | Tipe | Wajib | Default | Deskripsi |
@@ -208,7 +210,7 @@ Menyimpan dokumen blueprint Markdown ke Supabase (`mcp_project_blueprints`) deng
 | `markdown_content` | `string` | **Ya** | - | Konten Markdown |
 | `notify_telegram` | `boolean` | Tidak | `true` | Kirim notifikasi ke Telegram |
 
-### 13. `list_project_blueprints`
+### 25. `list_project_blueprints`
 Menampilkan daftar blueprint/catatan proyek yang tersimpan di Supabase (`mcp_project_blueprints`).
 
 | Parameter | Tipe | Wajib | Default | Deskripsi |
@@ -216,10 +218,312 @@ Menampilkan daftar blueprint/catatan proyek yang tersimpan di Supabase (`mcp_pro
 | `slug` | `string` | Tidak | - | Filter opsional berdasarkan slug |
 | `limit` | `integer` (`1..50`) | Tidak | `20` | Jumlah maksimum item |
 
-### 14. `read_project_blueprint`
+### 26. `read_project_blueprint`
 Membaca isi Markdown lengkap dari blueprint di Supabase berdasarkan `slug` (versi terbaru atau versi spesifik).
 
 | Parameter | Tipe | Wajib | Default | Deskripsi |
 | :--- | :--- | :---: | :--- | :--- |
 | `slug` | `string` | **Ya** | - | Slug proyek |
 | `version` | `integer` (`>= 1`) | Tidak | Terbaru | Versi spesifik yang ingin dibaca |
+
+## C. Integrasi Milik Pengguna: n8n API dan Penyedia AI
+
+Tool ini hanya muncul setelah akun mengisi kredensialnya sendiri di `/dashboard`. Workflow n8n selalu disimpan sebagai draft. Isi permintaan tool AI dikirim ke penyedia yang dipilih pengguna.
+
+### 27. `list_n8n_workflows`
+Mencari workflow di n8n milik pengguna. Mengembalikan id, status aktif, version_id, dan next_cursor. Panggil get_n8n_workflow sebelum mengubah.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `name` | `string` | Tidak | - | Filter nama |
+| `active` | `boolean` | Tidak | - | Filter status aktif |
+| `tags` | `string` | Tidak | - | Nama tag, pisahkan dengan koma |
+| `limit` | `integer (1..50)` | Tidak | `20` | Jumlah per halaman |
+| `cursor` | `string` | Tidak | - | next_cursor dari panggilan sebelumnya |
+
+### 28. `get_n8n_workflow`
+Membaca satu workflow n8n: node, connections, settings, dan version_id. Credential hanya berupa referensi id dan nama. Data pin dan static data tidak ditampilkan.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `workflow_id` | `string` | **Ya** | - | ID workflow |
+
+### 29. `create_n8n_workflow`
+Membuat workflow n8n baru sebagai draft (tidak aktif). Wajib name, nodes, connections. Tiap node berisi id, name, type, typeVersion, position [x,y], parameters. connections memakai nama node sumber sebagai key: {"Webhook":{"main":[[{"node":"Set","type":"main","index":0}]]}}. Jangan mengarang credential: pengguna memilihnya di n8n. Setelah dibuat, minta pengguna memeriksa, lalu aktifkan dengan set_n8n_workflow_status.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `name` | `string` | **Ya** | - | Nama workflow |
+| `nodes` | `array` | **Ya** | - | Daftar node n8n |
+| `connections` | `object` | **Ya** | - | Koneksi antar node |
+| `settings` | `object` | Tidak | `{"executionOrder":"v1"}` | Pengaturan workflow |
+
+### 30. `update_n8n_workflow`
+Mengubah workflow n8n sebagai draft, tidak pernah mengaktifkan. Panggil get_n8n_workflow dulu, lalu kirim workflow_id, version_id, dan objek workflow berisi bagian yang diubah (name, nodes, connections, settings). Bagian yang tidak dikirim tetap. nodes dan connections diganti utuh, jadi kirim lengkap. settings digabung, null menghapus satu pengaturan. Workflow aktif ditolak jika versi n8n tidak terbukti bisa menyimpan draft.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `workflow_id` | `string` | **Ya** | - | ID workflow |
+| `version_id` | `string` | Tidak | - | version_id dari get_n8n_workflow (wajib salah satu dengan updated_at) |
+| `updated_at` | `string` | Tidak | - | updated_at, jika version_id tidak ada |
+| `workflow` | `object` | **Ya** | - | Bagian yang diubah: name, nodes, connections, settings |
+
+### 31. `set_n8n_workflow_status`
+Mengaktifkan (menerbitkan draft terbaru, trigger mulai berjalan) atau menonaktifkan workflow n8n. Konfirmasi ke pengguna sebelum mengaktifkan.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `workflow_id` | `string` | **Ya** | - | ID workflow |
+| `active` | `boolean` | **Ya** | - | true untuk aktif, false untuk nonaktif |
+
+### 32. `list_n8n_executions`
+Melihat riwayat eksekusi n8n. Secara default hanya status dan pesan error. Isi execution_id untuk satu eksekusi, dan include_details true hanya jika perlu data tiap node (bisa berisi data pribadi).
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `status` | `string` | Tidak | - | canceled, crashed, error, new, running, success, unknown, waiting |
+| `workflow_id` | `string` | Tidak | - | Filter workflow |
+| `limit` | `integer (1..50)` | Tidak | `10` | Jumlah per halaman |
+| `cursor` | `string` | Tidak | - | next_cursor sebelumnya |
+| `execution_id` | `string` | Tidak | - | Ambil satu eksekusi |
+| `include_details` | `boolean` | Tidak | `false` | Sertakan data node (butuh execution_id) |
+
+### 33. `retry_n8n_execution`
+Mengulang eksekusi n8n yang gagal. PERINGATAN: email, pesan, pembayaran, atau penulisan data yang sudah terjadi bisa terulang. Konfirmasi ke pengguna dulu.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `execution_id` | `string` | **Ya** | - | ID eksekusi |
+| `load_workflow` | `boolean` | Tidak | `false` | true memakai workflow tersimpan terbaru, false memakai versi saat eksekusi |
+
+### 34. `ask_ai_model`
+Mengirim pertanyaan ke model AI yang diatur pengguna di /dashboard (memakai API key dan kuotanya). Model itu tidak melihat percakapan ini, jadi sertakan konteks yang perlu di prompt.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `prompt` | `string` | **Ya** | - | Pertanyaan atau tugas (maks 32000 karakter) |
+| `system` | `string` | Tidak | - | Instruksi sistem (maks 4000 karakter) |
+| `max_output_tokens` | `integer (1..8192)` | Tidak | `2048` | Batas output |
+
+### 35. `summarize_url`
+Mengambil halaman web publik dan meringkasnya lewat penyedia AI pengguna, tanpa memenuhi konteks dengan isi halaman.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `url` | `string` | **Ya** | - | URL halaman |
+| `instructions` | `string` | Tidak | - | Fokus atau bahasa ringkasan (maks 1000 karakter) |
+| `max_output_tokens` | `integer (1..8192)` | Tidak | `2048` | Batas output |
+
+### 36. `analyze_image_url`
+Mengunduh gambar publik (PNG, JPEG, GIF, WebP, maks 4 MB) dan menganalisisnya dengan model AI pengguna. Model harus mendukung gambar.
+
+| Parameter | Tipe | Wajib | Default | Deskripsi |
+| :--- | :--- | :---: | :--- | :--- |
+| `url` | `string` | **Ya** | - | URL gambar |
+| `question` | `string` | Tidak | - | Pertanyaan tentang gambar |
+| `max_output_tokens` | `integer (1..8192)` | Tidak | `2048` | Batas output |
+
+---
+
+## D. Memori, Pengingat, dan Integrasi Developer (Login)
+
+### 37. `save_memory`
+Menyimpan atau memperbarui memori milik akun. Perbarui dengan `id` atau `key`; key milik memori lain ditolak. Maks 500 memori, isi 10000 karakter. Jangan menyimpan rahasia.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `id` | integer | Tidak |
+| `key` | string | Tidak |
+| `title` | string | Tidak |
+| `content` | string | Tidak |
+| `tags` | string[] (maks 10) | Tidak |
+| `project` | string | Tidak |
+
+### 38. `search_memory`
+Mencari judul, isi, dan tag (substring biasa). Tanpa `query` menampilkan yang terbaru. `id` atau `key` mengembalikan isi lengkap.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `query` | string | Tidak |
+| `project` | string | Tidak |
+| `id` | integer | Tidak |
+| `key` | string | Tidak |
+| `limit` | integer (1..20) | Tidak |
+
+### 39. `delete_memory`
+Menghapus satu memori milik akun.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `id` | integer | **Ya** |
+
+### 40. `search_blueprints`
+Mencari judul dan isi versi terbaru tiap slug, mengembalikan cuplikan.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `query` | string | **Ya** |
+| `limit` | integer (1..20) | Tidak |
+
+### 41. `create_reminder`
+Butuh Telegram terhubung. `when` berupa ISO 8601 dengan offset, atau waktu lokal plus `timezone` (default Asia/Jakarta). Jam di celah DST dan waktu lewat ditolak, maksimal 366 hari ke depan dan 50 pengingat aktif. Pengiriman minimal sekali: duplikat jarang mungkin terjadi.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `message` | string (maks 1000) | **Ya** |
+| `when` | string | **Ya** |
+| `timezone` | string | Tidak |
+| `repeat` | none, daily, weekly | Tidak |
+
+### 42. `list_reminders`
+Butuh Telegram terhubung.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `include_done` | boolean | Tidak |
+| `limit` | integer (1..50) | Tidak |
+
+### 43. `cancel_reminder`
+Butuh Telegram terhubung. Membatalkan pengingat aktif.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `id` | integer | **Ya** |
+
+### 44. `github_list_activity`
+Butuh token GitHub. Commit, issue, PR, dan run Actions; bagian tanpa izin ditandai `unavailable`.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `repo` | owner/repo | **Ya** |
+| `limit` | integer (1..15) | Tidak |
+
+### 45. `github_read_file`
+Butuh token GitHub. File teks maks 200 KB atau daftar folder.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `repo` | owner/repo | **Ya** |
+| `path` | string | Tidak |
+| `ref` | string | Tidak |
+| `max_chars` | integer (maks 60000) | Tidak |
+
+### 46. `github_create_issue`
+Butuh token GitHub dengan Issues write. Satu request tanpa retry; mention dinonaktifkan secara default.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `repo` | owner/repo | **Ya** |
+| `title` | string | **Ya** |
+| `body` | string | Tidak |
+| `allow_mentions` | boolean | Tidak |
+
+### 47. `get_deploy_status`
+Butuh token Vercel. Status, URL, commit, dan ekor log error deployment gagal terbaru.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `project` | string | Tidak |
+| `limit` | integer (1..10) | Tidak |
+
+### 48. `list_trello_cards`
+Butuh Trello terhubung. Tanpa argumen: board dan list. Dengan ID: kartu terbuka.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `board_id` | string | Tidak |
+| `list_id` | string | Tidak |
+| `limit` | integer (1..100) | Tidak |
+
+### 49. `create_trello_card`
+Butuh Trello terhubung. Membuat satu kartu, tanpa retry.
+
+| Parameter | Tipe | Wajib |
+| :--- | :--- | :---: |
+| `list_id` | string | **Ya** |
+| `name` | string | **Ya** |
+| `description` | string | Tidak |
+| `due` | ISO 8601 | Tidak |
+
+
+---
+
+## E. Riset & Zotero
+
+`search_papers`, `verify_doi`, dan `audit_seo_page` terbuka untuk Tamu. Tool Zotero muncul setelah API key disimpan di `/dashboard`; dua tool tulis hanya muncul bila key punya izin tulis. Hanya library pribadi.
+
+### 50. `search_papers`
+Cari paper di OpenAlex. Env opsional `OPENALEX_API_KEY`.
+
+| Parameter | Wajib | Deskripsi |
+| :--- | :---: | :--- |
+| `query` | **Ya** | Kata kunci, maks. 300 karakter |
+| `limit` | Tidak | 1..25, default 10 |
+| `year_from`, `year_to` | Tidak | Rentang tahun |
+| `open_access_only` | Tidak | Hanya akses terbuka |
+| `sort` | Tidak | `relevance`, `cited`, `newest` |
+
+### 51. `verify_doi`
+Metadata, BibTeX, referensi gaya APA, dan catatan retraksi dari Crossref. `not_found` berbeda dengan layanan gagal. Env opsional `CROSSREF_MAILTO`.
+
+| Parameter | Wajib | Deskripsi |
+| :--- | :---: | :--- |
+| `doi` | **Ya** | DOI atau URL doi.org |
+
+### 52. `audit_seo_page`
+Audit meta, Open Graph, Twitter, canonical, H1, JSON-LD, robots.txt, dan sitemap. Halaman dibaca maks. 1 MB.
+
+| Parameter | Wajib | Deskripsi |
+| :--- | :---: | :--- |
+| `url` | **Ya** | URL publik |
+
+### 53. `search_zotero`
+Cari item di library.
+
+| Parameter | Wajib | Deskripsi |
+| :--- | :---: | :--- |
+| `query` | Tidak | Kata kunci |
+| `full_text` | Tidak | Cari isi full-text |
+| `item_type`, `tag`, `collection_key` | Tidak | Filter |
+| `limit`, `start` | Tidak | 1..50, offset |
+
+### 54. `list_zotero_collections`
+Daftar koleksi atau subkoleksi (100 per halaman).
+
+| Parameter | Wajib | Deskripsi |
+| :--- | :---: | :--- |
+| `parent_key` | Tidak | Koleksi induk |
+| `start` | Tidak | Offset |
+
+### 55. `get_zotero_item`
+Metadata, catatan, dan daftar lampiran (tanpa unduhan berkas).
+
+| Parameter | Wajib | Deskripsi |
+| :--- | :---: | :--- |
+| `item_key` | **Ya** | Kunci item |
+
+### 56. `export_zotero_bibliography`
+Daftar pustaka CSL (default APA) atau ekspor BibTeX, RIS, CSL JSON.
+
+| Parameter | Wajib | Deskripsi |
+| :--- | :---: | :--- |
+| `format` | Tidak | `bibliography`, `bibtex`, `ris`, `csljson` |
+| `style` | Tidak | Nama gaya CSL, default `apa` |
+| `item_keys`, `collection_key` | Tidak | Pilihan item |
+| `limit`, `start` | Tidak | Untuk ekspor, maks. 100 |
+
+### 57. `add_zotero_by_doi`
+Verifikasi di Crossref, cek duplikat, lalu buat item. Butuh key dengan izin tulis.
+
+| Parameter | Wajib | Deskripsi |
+| :--- | :---: | :--- |
+| `doi` | **Ya** | DOI |
+| `collection_key` | Tidak | Koleksi tujuan |
+
+### 58. `add_zotero_note`
+Tambah catatan teks biasa (HTML di-escape). Butuh key dengan izin tulis.
+
+| Parameter | Wajib | Deskripsi |
+| :--- | :---: | :--- |
+| `item_key` | **Ya** | Item induk |
+| `note` | **Ya** | Maks. 20000 karakter |

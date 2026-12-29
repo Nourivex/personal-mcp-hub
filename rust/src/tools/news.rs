@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::services::security::{FetchError, FetchRequest, SafeFetcher, read_text_limited};
-use crate::services::vault::get_user_vault_config;
+use crate::principal::Principal;
+use crate::services::vault::load_vault;
 use crate::state::AppState;
 use crate::tools::ToolCallResult;
 
@@ -594,7 +595,7 @@ pub fn parse_github_repo_slug(input: &str) -> Option<(String, String)> {
 
 pub async fn fetch_github_repo_info(
     state: &AppState,
-    user_id: Option<&str>,
+    principal: &Principal,
     args: &Value,
 ) -> ToolCallResult {
     let raw_repo = args.get("repo").and_then(|v| v.as_str()).unwrap_or("");
@@ -608,15 +609,9 @@ pub async fn fetch_github_repo_info(
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
 
-    let github_token = if user_id.is_some() {
-        get_user_vault_config(state.db.as_ref(), user_id, &state.env)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|c| c.github_token)
-            .filter(|t| !t.is_empty())
-    } else {
-        None
+    let github_token = match load_vault(state.db.as_ref(), principal, &state.env).await {
+        Ok(cfg) => cfg.and_then(|c| c.github_token).filter(|t| !t.is_empty()),
+        Err(e) => return ToolCallResult::error(e),
     };
 
     let cache_key = format!("gh:{owner}/{repo}:{include_readme}");

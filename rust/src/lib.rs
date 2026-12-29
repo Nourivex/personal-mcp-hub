@@ -5,6 +5,7 @@ pub mod mcp;
 pub mod oauth;
 pub mod principal;
 pub mod public_page;
+pub mod research;
 pub mod services;
 pub mod state;
 pub mod tools;

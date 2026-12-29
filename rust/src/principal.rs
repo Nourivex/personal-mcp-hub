@@ -6,6 +6,8 @@ use crate::config::EnvConfig;
 
 pub const ADMIN_EMAIL: &str = "admin@mcp.nour.web.id";
 const OWNER_DATA_ID: &str = "owner";
+/// Vault shared by every Owner login. No other principal may resolve to it.
+pub const OWNER_VAULT_ID: &str = "owner:shared";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AccessLevel {
@@ -29,6 +31,7 @@ pub enum OwnerMarker {
 pub struct Principal {
     level: AccessLevel,
     vault_id: Option<String>,
+    fallback_vault_id: Option<String>,
     owner_id: Option<String>,
 }
 
@@ -37,6 +40,7 @@ impl Principal {
         Self {
             level: AccessLevel::Guest,
             vault_id: None,
+            fallback_vault_id: None,
             owner_id: None,
         }
     }
@@ -48,18 +52,22 @@ impl Principal {
             Some(OwnerMarker::Email) => env.is_owner_email(vault_id),
             None => false,
         };
-        let (level, owner_id) = if is_owner {
-            (AccessLevel::Owner, OWNER_DATA_ID.to_string())
-        } else {
-            (
-                AccessLevel::User,
-                format!("user:{}", vault_id.to_lowercase()),
-            )
-        };
+        if is_owner {
+            return Self {
+                level: AccessLevel::Owner,
+                vault_id: Some(OWNER_VAULT_ID.to_string()),
+                fallback_vault_id: Some(vault_id.to_string()),
+                owner_id: Some(OWNER_DATA_ID.to_string()),
+            };
+        }
+        // Owner addresses without owner proof get no vault: their rows are the Owner's.
+        let reserved =
+            env.is_reserved_email(vault_id) || vault_id.trim().eq_ignore_ascii_case(OWNER_VAULT_ID);
         Self {
-            level,
-            vault_id: Some(vault_id.to_string()),
-            owner_id: Some(owner_id),
+            level: AccessLevel::User,
+            vault_id: (!reserved).then(|| vault_id.to_string()),
+            fallback_vault_id: None,
+            owner_id: Some(format!("user:{}", vault_id.to_lowercase())),
         }
     }
 
@@ -70,6 +78,11 @@ impl Principal {
     /// Key of the encrypted integration vault.
     pub fn vault_id(&self) -> Option<&str> {
         self.vault_id.as_deref()
+    }
+
+    /// The Owner's pre-sharing row, read only while the shared vault is missing.
+    pub fn fallback_vault_id(&self) -> Option<&str> {
+        self.fallback_vault_id.as_deref()
     }
 
     /// Owner of blueprints and news history. None for guests.

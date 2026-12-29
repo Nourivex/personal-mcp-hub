@@ -5,7 +5,8 @@ use chrono_tz::Tz;
 use serde_json::{Value, json};
 
 use crate::services::telegram_bot::{SendTelegramPhotoOptions, escape_html, send_telegram_photo};
-use crate::services::vault::get_user_vault_config;
+use crate::principal::Principal;
+use crate::services::vault::load_vault;
 use crate::state::AppState;
 use crate::tools::ToolCallResult;
 
@@ -284,7 +285,7 @@ pub fn get_world_time(args: &Value) -> ToolCallResult {
 
 pub async fn generate_qr_code(
     state: &AppState,
-    user_id: Option<&str>,
+    principal: &Principal,
     args: &Value,
 ) -> ToolCallResult {
     let data = args.get("data").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -313,7 +314,11 @@ pub async fn generate_qr_code(
     let mut telegram_note: Option<String> = None;
 
     if send_to_telegram {
-        if let Ok(Some(cfg)) = get_user_vault_config(state.db.as_ref(), user_id, &state.env).await {
+        let vault = load_vault(state.db.as_ref(), principal, &state.env).await;
+        if !principal.is_authenticated() {
+            telegram_note = Some("Login via /mcp/oauth untuk mengirim QR otomatis ke Telegram.".to_string());
+        } else if let Ok(cfg) = vault {
+            let cfg = cfg.unwrap_or_default();
             if let (Some(bot_token), Some(chat_id)) = (
                 cfg.telegram_bot_token.as_deref().filter(|s| !s.is_empty()),
                 cfg.telegram_chat_id.as_deref().filter(|s| !s.is_empty()),
@@ -362,7 +367,7 @@ pub async fn generate_qr_code(
                 telegram_note = Some("Telegram Bot Token / Chat ID belum diatur di /dashboard.".to_string());
             }
         } else {
-            telegram_note = Some("Login via /mcp/oauth untuk mengirim QR otomatis ke Telegram.".to_string());
+            telegram_note = Some("Konfigurasi tidak bisa dibaca. Coba lagi nanti.".to_string());
         }
     }
 

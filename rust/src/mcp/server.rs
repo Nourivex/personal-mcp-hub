@@ -1,31 +1,101 @@
 use serde_json::{Value, json};
 
 use crate::principal::{AccessLevel, Principal};
+use crate::services::automation_config::{ai_target, n8n_target};
+use crate::services::security::SafeFetcher;
+use crate::services::vault::{UserIntegrationConfig, load_vault};
 use crate::state::AppState;
-use crate::tools::{ToolCallResult, infra, news, storage, telegram, utility};
+use crate::tools::{
+    ToolCallResult, automation, infra, news, personal, storage, telegram, utility,
+};
 
-/// Minimum level per tool. Unlisted names need Owner, so a new tool is closed by default.
-fn required_level(name: &str) -> AccessLevel {
-    match name {
+/// Account settings a tool cannot work without.
+#[derive(Debug, Clone, Copy)]
+enum Integration {
+    Telegram,
+    N8n,
+    N8nApi,
+    AiProvider,
+    GitHub,
+    Vercel,
+    Trello,
+    Zotero,
+    /// Zotero with a key that may write.
+    ZoteroWrite,
+}
+
+impl Integration {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Telegram => "Telegram",
+            Self::N8n => "n8n",
+            Self::N8nApi => "n8n API",
+            Self::AiProvider => "Penyedia AI",
+            Self::GitHub => "GitHub",
+            Self::Vercel => "Vercel",
+            Self::Trello => "Trello",
+            Self::Zotero | Self::ZoteroWrite => "Zotero",
+        }
+    }
+
+    fn is_connected(self, cfg: &UserIntegrationConfig) -> bool {
+        let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+        match self {
+            Self::Telegram => set(&cfg.telegram_bot_token) && set(&cfg.telegram_chat_id),
+            Self::N8n => set(&cfg.n8n_webhook_base_url),
+            Self::N8nApi => n8n_target(cfg).is_some(),
+            Self::AiProvider => ai_target(cfg).is_some(),
+            Self::GitHub => set(&cfg.github_token),
+            Self::Vercel => set(&cfg.developer.vercel_token),
+            Self::Trello => {
+                set(&cfg.developer.trello_api_key) && set(&cfg.developer.trello_token)
+            }
+            Self::Zotero => cfg.zotero.is_some(),
+            Self::ZoteroWrite => cfg.zotero.as_ref().is_some_and(|z| z.can_write),
+        }
+    }
+}
+
+/// The one place a tool declares its minimum level and required integration.
+/// Unregistered names are neither listed nor callable.
+fn tool_rule(name: &str) -> Option<(AccessLevel, Option<Integration>)> {
+    use AccessLevel::{Guest, Owner, User};
+    use Integration::{
+        AiProvider, GitHub, N8n, N8nApi, Telegram, Trello, Vercel, Zotero, ZoteroWrite,
+    };
+    Some(match name {
         "query_curated_tech_feed" | "fetch_clean_web" | "check_services_health"
         | "fetch_rss_feed" | "inspect_web_headers" | "fetch_github_repo_info"
         | "check_package_registry" | "fetch_wikipedia_summary" | "dns_lookup"
         | "convert_currency" | "get_weather_forecast" | "fetch_youtube_info"
         | "get_world_time" | "generate_qr_code" | "lookup_ip_info" | "expand_short_url"
-        | "check_package_vulnerabilities" => AccessLevel::Guest,
-        "check_news_history" | "trigger_n8n_webhook" | "send_telegram_digest"
-        | "send_telegram_photo" | "send_telegram_document" | "save_project_blueprint"
-        | "list_project_blueprints" | "read_project_blueprint" => AccessLevel::User,
-        _ => AccessLevel::Owner,
-    }
+        | "check_package_vulnerabilities" => (Guest, None),
+        "check_news_history" | "save_project_blueprint" | "list_project_blueprints"
+        | "read_project_blueprint" => (User, None),
+        "trigger_n8n_webhook" => (User, Some(N8n)),
+        "send_telegram_digest" | "send_telegram_photo" | "send_telegram_document" => {
+            (User, Some(Telegram))
+        }
+        "get_telegram_inbox" => (Owner, Some(Telegram)),
+        n if automation::is_n8n_tool(n) => (User, Some(N8nApi)),
+        n if automation::is_ai_tool(n) => (User, Some(AiProvider)),
+        // Personal tools (tools/personal)
+        "save_memory" | "search_memory" | "delete_memory" | "search_blueprints" => (User, None),
+        "create_reminder" | "list_reminders" | "cancel_reminder" => (User, Some(Telegram)),
+        "github_list_activity" | "github_read_file" | "github_create_issue" => {
+            (User, Some(GitHub))
+        }
+        "get_deploy_status" => (User, Some(Vercel)),
+        "list_trello_cards" | "create_trello_card" => (User, Some(Trello)),
+        "search_papers" | "verify_doi" | "audit_seo_page" => (Guest, None),
+        "search_zotero" | "list_zotero_collections" | "get_zotero_item"
+        | "export_zotero_bibliography" => (User, Some(Zotero)),
+        "add_zotero_by_doi" | "add_zotero_note" => (User, Some(ZoteroWrite)),
+        _ => return None,
+    })
 }
 
-/// The single permission check behind both tools/list and tools/call.
-fn tool_permitted(principal: &Principal, name: &str) -> bool {
-    principal.level() >= required_level(name)
-}
-
-pub fn list_tools_json(principal: &Principal) -> Vec<Value> {
+pub async fn list_tools_json(state: &AppState, principal: &Principal) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": "query_curated_tech_feed",
@@ -439,7 +509,21 @@ pub fn list_tools_json(principal: &Principal) -> Vec<Value> {
             }),
         ]);
 
-    tools.retain(|t| tool_permitted(principal, t["name"].as_str().unwrap_or("")));
+    tools.extend(automation::definitions());
+    tools.extend(personal::definitions());
+    tools.extend(crate::research::definitions::tool_definitions());
+
+    // An unreadable vault only hides the integration tools.
+    let vault = load_vault(state.db.as_ref(), principal, &state.env)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    tools.retain(|t| {
+        tool_rule(t["name"].as_str().unwrap_or("")).is_some_and(|(level, needs)| {
+            principal.level() >= level && needs.is_none_or(|i| i.is_connected(&vault))
+        })
+    });
     tools
 }
 
@@ -449,11 +533,43 @@ pub async fn call_tool(
     name: &str,
     args: &Value,
 ) -> Result<ToolCallResult, (i64, String)> {
-    let denied = || (-32601, format!("Tool not found or requires authentication: {name}"));
-    if !tool_permitted(principal, name) {
-        return Err(denied());
+    let not_found = || (-32601, format!("Tool not found: {name}"));
+    let Some((level, needs)) = tool_rule(name) else {
+        return Err(not_found());
+    };
+    let url = &state.env.public_base_url;
+    if principal.level() < level {
+        let message = if principal.is_authenticated() {
+            format!("Akses ditolak: tool {name} hanya untuk Owner hub ini.")
+        } else {
+            format!(
+                "Tool {name} memerlukan login. Buka {url}/dashboard untuk login dan membuat token."
+            )
+        };
+        return Err((-32601, message));
     }
-    let user_id = principal.vault_id();
+    if let Some(integration) = needs {
+        match load_vault(state.db.as_ref(), principal, &state.env).await {
+            Err(e) => return Ok(ToolCallResult::error(e)),
+            Ok(cfg)
+                if matches!(integration, Integration::ZoteroWrite)
+                    && cfg.as_ref().is_some_and(|c| {
+                        Integration::Zotero.is_connected(c) && !integration.is_connected(c)
+                    }) =>
+            {
+                return Ok(ToolCallResult::error(format!(
+                    "API key Zotero Anda hanya punya izin baca. Buat key dengan izin tulis lalu simpan di {url}/dashboard."
+                )));
+            }
+            Ok(cfg) if !cfg.as_ref().is_some_and(|c| integration.is_connected(c)) => {
+                return Ok(ToolCallResult::error(format!(
+                    "Integrasi {} belum terhubung. Hubungkan di {url}/dashboard, lalu sambungkan ulang klien MCP bila daftar tool belum berubah.",
+                    integration.label()
+                )));
+            }
+            Ok(_) => {}
+        }
+    }
     // Guest-level tools ignore this; every other level has an owner_id.
     let owner_id = principal.owner_id().unwrap_or_default();
 
@@ -461,10 +577,10 @@ pub async fn call_tool(
         "query_curated_tech_feed" => Ok(news::query_curated_tech_feed(state, args).await),
         "fetch_clean_web" => Ok(news::fetch_clean_web(state, args).await),
         "fetch_rss_feed" => Ok(news::fetch_rss_feed(state, args).await),
-        "fetch_github_repo_info" => Ok(news::fetch_github_repo_info(state, user_id, args).await),
+        "fetch_github_repo_info" => Ok(news::fetch_github_repo_info(state, principal, args).await),
         "check_package_registry" => Ok(news::check_package_registry(state, args).await),
         "fetch_wikipedia_summary" => Ok(news::fetch_wikipedia_summary(state, args).await),
-        "check_services_health" => Ok(infra::check_services_health(state, user_id, args).await),
+        "check_services_health" => Ok(infra::check_services_health(state, principal, args).await),
         "inspect_web_headers" => Ok(infra::inspect_web_headers(state, args).await),
         "dns_lookup" => Ok(infra::dns_lookup(state, args).await),
         "lookup_ip_info" => Ok(infra::lookup_ip_info(state, args).await),
@@ -474,22 +590,22 @@ pub async fn call_tool(
         "get_weather_forecast" => Ok(utility::get_weather_forecast(state, args).await),
         "fetch_youtube_info" => Ok(utility::fetch_youtube_info(state, args).await),
         "get_world_time" => Ok(utility::get_world_time(args)),
-        "generate_qr_code" => Ok(utility::generate_qr_code(state, user_id, args).await),
+        "generate_qr_code" => Ok(utility::generate_qr_code(state, principal, args).await),
         "check_news_history" => Ok(news::check_news_history(state, owner_id, args).await),
         "trigger_n8n_webhook" => {
-            Ok(infra::trigger_n8n_webhook(state, user_id, args).await)
+            Ok(infra::trigger_n8n_webhook(state, principal, args).await)
         }
         "send_telegram_digest" => {
             Ok(telegram::send_telegram_digest(state, principal, args).await)
         }
         "get_telegram_inbox" => {
-            Ok(telegram::get_telegram_inbox(state, user_id, args).await)
+            Ok(telegram::get_telegram_inbox(state, principal, args).await)
         }
         "send_telegram_photo" => {
-            Ok(telegram::tool_send_telegram_photo(state, user_id, args).await)
+            Ok(telegram::tool_send_telegram_photo(state, principal, args).await)
         }
         "send_telegram_document" => {
-            Ok(telegram::tool_send_telegram_document(state, user_id, args).await)
+            Ok(telegram::tool_send_telegram_document(state, principal, args).await)
         }
         "save_project_blueprint" => {
             Ok(storage::save_project_blueprint(state, principal, args).await)
@@ -500,7 +616,15 @@ pub async fn call_tool(
         "read_project_blueprint" => {
             Ok(storage::read_project_blueprint(state, principal, args).await)
         }
-        _ => Err(denied()),
+        name if crate::research::is_tool(name) => {
+            Ok(crate::research::call(state, principal, name, args).await)
+        }
+        n if automation::is_n8n_tool(n) || automation::is_ai_tool(n) => {
+            Ok(automation::call_with(&SafeFetcher::public(), state, principal, name, args).await)
+        }
+        _ => personal::call(state, principal, name, args)
+            .await
+            .ok_or_else(not_found),
     }
 }
 

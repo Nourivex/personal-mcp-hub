@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+mod personal;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -10,6 +12,10 @@ use serde_json::Value;
 
 use personal_mcp_hub::app::build_router;
 use personal_mcp_hub::config::EnvConfig;
+use personal_mcp_hub::services::automation_config::AutomationConfig;
+use personal_mcp_hub::services::vault::{
+    DeveloperIntegrations, UserIntegrationConfig, save_user_vault_config,
+};
 use personal_mcp_hub::services::db::{
     DatabaseBackend, NewPersonalToken, NewSentNewsItem, PersonalTokenRow, ProjectBlueprintRow,
     ProjectBlueprintSummary, SentNewsRow, TelegramInboxRow, hash_url,
@@ -24,8 +30,10 @@ pub struct MockDb {
     blueprints: Mutex<Vec<(String, ProjectBlueprintRow)>>,
     tokens: Mutex<Vec<PersonalTokenRow>>,
     pub configs: Mutex<HashMap<String, String>>,
+    pub fail_config_reads: std::sync::atomic::AtomicBool,
     usage_logs: Mutex<Vec<String>>,
     next_id: Mutex<i64>,
+    pub personal: personal::PersonalData,
 }
 
 impl MockDb {
@@ -260,6 +268,12 @@ impl DatabaseBackend for MockDb {
     }
 
     async fn get_user_config_encrypted(&self, user_id: &str) -> Result<Option<String>, String> {
+        if self
+            .fail_config_reads
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("database unavailable".to_string());
+        }
         Ok(self.configs.lock().unwrap().get(user_id).cloned())
     }
 
@@ -309,6 +323,8 @@ pub fn test_env(rate_limit_max: u32) -> EnvConfig {
         n8n_base_url: "http://n8n:5678".to_string(),
         monitored_urls: vec![],
         owner_emails: vec![],
+        openalex_api_key: String::new(),
+        crossref_mailto: String::new(),
     }
 }
 
@@ -328,4 +344,37 @@ pub async fn read_body_str(resp: axum::response::Response) -> String {
 pub async fn read_body_json(resp: axum::response::Response) -> Value {
     let s = read_body_str(resp).await;
     serde_json::from_str(&s).unwrap()
+}
+
+/// Every integration filled in, so every integration tool is available.
+pub async fn connect(db: &MockDb, vault_key: &str, env: &EnvConfig) {
+    let cfg = UserIntegrationConfig {
+        telegram_bot_token: Some("555:TEST_BOT".to_string()),
+        telegram_chat_id: Some("42".to_string()),
+        n8n_webhook_base_url: Some("https://n8n.example.com".to_string()),
+        automation: AutomationConfig {
+            n8n_api_key: Some("test-n8n-key".to_string()),
+            n8n_api_origin: Some("https://n8n.example.com".to_string()),
+            ai_provider: Some("openai".to_string()),
+            ai_api_key: Some("test-ai-key".to_string()),
+            ai_model: Some("test-model".to_string()),
+            ..Default::default()
+        },
+        github_token: Some("gh_TEST".to_string()),
+        developer: DeveloperIntegrations {
+            vercel_token: Some("vc_TEST".to_string()),
+            trello_api_key: Some("trkey".to_string()),
+            trello_token: Some("trtoken".to_string()),
+            ..Default::default()
+        },
+        zotero: Some(personal_mcp_hub::research::zotero::ZoteroLink {
+            api_key: "TestZoteroKey1234567890".to_string(),
+            user_id: 1,
+            can_write: true,
+        }),
+        ..Default::default()
+    };
+    save_user_vault_config(db, vault_key, &cfg, env)
+        .await
+        .unwrap();
 }

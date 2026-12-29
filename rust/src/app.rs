@@ -21,7 +21,7 @@ use crate::oauth::{oauth_routes, resolve_bearer_principal, timing_safe_equal_str
 use crate::principal::Principal;
 use crate::public_page::{render_legal_page, render_public_home_page};
 use crate::services::public_catalog::{UsageLogEntry, detect_client_label};
-use crate::services::rate_limit::{extract_client_ip, hash_ip};
+use crate::services::rate_limit::{RateLimitResult, extract_client_ip, hash_ip};
 use crate::services::telegram_bot::{TelegramUpdatePayload, handle_telegram_webhook_update};
 use crate::state::AppState;
 
@@ -102,58 +102,77 @@ async fn favicon_ico(State(state): State<Arc<AppState>>) -> Response {
     serve_public_asset(&state, "favicon.ico", "image/x-icon").await
 }
 
+/// What every usage record of one request shares.
+struct RequestInfo {
+    method: String,
+    client: String,
+    ip_hash: String,
+}
+
+fn record_usage(
+    state: &AppState,
+    info: RequestInfo,
+    auth_mode: &'static str,
+    status_code: u16,
+    duration_ms: Option<u128>,
+) {
+    state.usage.record(UsageLogEntry {
+        timestamp: Utc::now().to_rfc3339(),
+        method: info.method.clone(),
+        client: info.client,
+        auth_mode: auth_mode.to_string(),
+        ip_hash: info.ip_hash.clone(),
+        status_code,
+        detail: None,
+        duration_ms,
+    });
+    let db = state.db.clone();
+    tokio::spawn(async move {
+        let _ = db
+            .insert_usage_log(&info.method, auth_mode, &info.ip_hash, status_code)
+            .await;
+    });
+}
+
+fn too_many_requests(
+    state: &AppState,
+    info: RequestInfo,
+    auth_mode: &'static str,
+    rl: &RateLimitResult,
+) -> Response {
+    record_usage(state, info, auth_mode, 429, None);
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(serde_json::json!({
+            "error": "Too Many Requests: Rate limit exceeded",
+            "retry_after_seconds": rl.retry_after_seconds,
+        })),
+    )
+        .into_response();
+    attach_rl_headers(resp.headers_mut(), rl);
+    if let Ok(hv) = rl.retry_after_seconds.to_string().parse() {
+        resp.headers_mut().insert(header::RETRY_AFTER, hv);
+    }
+    resp
+}
+
 async fn mcp_guard_middleware(
     State(state): State<Arc<AppState>>,
     mut req: Request<Body>,
     next: Next,
 ) -> Response {
     let ip = extract_client_ip(req.headers());
-    let ip_hash = hash_ip(&ip);
-    let rl = state.rate_limiter.check(
-        &ip,
-        state.env.mcp_rate_limit_max,
-        state.env.mcp_rate_limit_window_ms,
-    );
-
-    let req_method = req.method().to_string();
-    let req_path = req.uri().path().to_string();
-    let req_query = req.uri().query().unwrap_or("").to_string();
-    let client_label = detect_client_label(
-        req.headers()
-            .get(header::USER_AGENT)
-            .and_then(|v| v.to_str().ok()),
-    );
-
-    if !rl.allowed {
-        let method_str = format!("{req_method} {req_path}");
-        state.usage.record(UsageLogEntry {
-            timestamp: Utc::now().to_rfc3339(),
-            method: method_str.clone(),
-            client: client_label,
-            auth_mode: "public".to_string(),
-            ip_hash: ip_hash.clone(),
-            status_code: 429,
-            detail: None,
-            duration_ms: None,
-        });
-        let db = state.db.clone();
-        tokio::spawn(async move {
-            let _ = db.insert_usage_log(&method_str, "public", &ip_hash, 429).await;
-        });
-        let mut resp = (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(serde_json::json!({
-                "error": "Too Many Requests: Rate limit exceeded",
-                "retry_after_seconds": rl.retry_after_seconds,
-            })),
-        )
-            .into_response();
-        attach_rl_headers(resp.headers_mut(), &rl);
-        if let Ok(hv) = rl.retry_after_seconds.to_string().parse() {
-            resp.headers_mut().insert(header::RETRY_AFTER, hv);
-        }
-        return resp;
-    }
+    let info = RequestInfo {
+        method: format!("{} {}", req.method(), req.uri().path()),
+        client: detect_client_label(
+            req.headers()
+                .get(header::USER_AGENT)
+                .and_then(|v| v.to_str().ok()),
+        ),
+        ip_hash: hash_ip(&ip),
+    };
+    let max = state.env.mcp_rate_limit_max;
+    let window = state.env.mcp_rate_limit_window_ms;
 
     let auth_header = req
         .headers()
@@ -162,8 +181,12 @@ async fn mcp_guard_middleware(
         .unwrap_or("")
         .to_string();
 
-    let require_oauth =
-        req_path == "/mcp/oauth" || req_query.split('&').any(|kv| kv == "oauth=1");
+    let req_path = req.uri().path();
+    let require_oauth = req_path == "/mcp/oauth"
+        || req
+            .uri()
+            .query()
+            .is_some_and(|q| q.split('&').any(|kv| kv == "oauth=1"));
     let resource_meta_path = if req_path == "/mcp/oauth" {
         "/.well-known/oauth-protected-resource/mcp/oauth"
     } else {
@@ -173,93 +196,82 @@ async fn mcp_guard_middleware(
         r#"Bearer resource_metadata="{}{}""#,
         state.env.public_base_url, resource_meta_path
     );
-
-    let mut principal = Principal::guest();
-
-    if !auth_header.is_empty() {
-        let Some(token) = auth_header.strip_prefix("Bearer ") else {
-            let mut resp = (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "Unauthorized: Invalid Authorization header format" })),
-            )
-                .into_response();
-            if let Ok(hv) = www_auth.parse() {
-                resp.headers_mut().insert(header::WWW_AUTHENTICATE, hv);
-            }
-            attach_rl_headers(resp.headers_mut(), &rl);
-            return resp;
-        };
-
-        let Some(resolved) =
-            resolve_bearer_principal(token.trim(), &state.env, state.db.as_ref()).await
-        else {
-            let mut resp = (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "Unauthorized: Invalid or revoked token" })),
-            )
-                .into_response();
-            if let Ok(hv) = www_auth.parse() {
-                resp.headers_mut().insert(header::WWW_AUTHENTICATE, hv);
-            }
-            attach_rl_headers(resp.headers_mut(), &rl);
-            return resp;
-        };
-        principal = resolved;
-    } else if require_oauth {
+    let unauthorized = |message: &str, rl: &RateLimitResult| {
         let mut resp = (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "Unauthorized: OAuth Bearer token required" })),
+            Json(serde_json::json!({ "error": message })),
         )
             .into_response();
         if let Ok(hv) = www_auth.parse() {
             resp.headers_mut().insert(header::WWW_AUTHENTICATE, hv);
         }
-        attach_rl_headers(resp.headers_mut(), &rl);
-        return resp;
-    }
+        attach_rl_headers(resp.headers_mut(), rl);
+        resp
+    };
 
-    let is_authenticated = principal.is_authenticated();
+    // Guests are limited by IP. A token is first charged to the IP's verification
+    // bucket (refunded when valid), then to its account.
+    let (principal, rl) = if auth_header.is_empty() {
+        let rl = state.rate_limiter.check(&format!("ip:{ip}"), max, window);
+        if !rl.allowed {
+            return too_many_requests(&state, info, "public", &rl);
+        }
+        if require_oauth {
+            return unauthorized("Unauthorized: OAuth Bearer token required", &rl);
+        }
+        (Principal::guest(), rl)
+    } else {
+        let ip_key = format!("auth:{ip}");
+        let gate = state.rate_limiter.check(&ip_key, max, window);
+        if !gate.allowed {
+            return too_many_requests(&state, info, "public", &gate);
+        }
+        let Some(token) = auth_header.strip_prefix("Bearer ") else {
+            return unauthorized("Unauthorized: Invalid Authorization header format", &gate);
+        };
+        let Some(principal) =
+            resolve_bearer_principal(token.trim(), &state.env, state.db.as_ref()).await
+        else {
+            return unauthorized("Unauthorized: Invalid or revoked token", &gate);
+        };
+        let account = format!("acct:{}", principal.owner_id().unwrap_or_default());
+        let rl = state.rate_limiter.check(&account, max, window);
+        if !rl.allowed {
+            // Not refunded: a flooding IP stops before the token lookup.
+            return too_many_requests(&state, info, "bearer", &rl);
+        }
+        state.rate_limiter.refund(&ip_key, gate.reset_at_ms);
+        (principal, rl)
+    };
+
+    let auth_mode = if principal.is_authenticated() {
+        "bearer"
+    } else {
+        "public"
+    };
     req.extensions_mut().insert(AuthExtension {
         principal,
-        client_label: client_label.clone(),
+        client_label: info.client.clone(),
     });
 
     let start = std::time::Instant::now();
     let mut resp = next.run(req).await;
     attach_rl_headers(resp.headers_mut(), &rl);
-
-    let method_str = format!("{req_method} {req_path}");
-    let auth_mode_str = if is_authenticated {
-        "bearer".to_string()
-    } else {
-        "public".to_string()
-    };
-    let status_u16 = resp.status().as_u16();
-
-    state.usage.record(UsageLogEntry {
-        timestamp: Utc::now().to_rfc3339(),
-        method: method_str.clone(),
-        client: client_label,
-        auth_mode: auth_mode_str.clone(),
-        ip_hash: ip_hash.clone(),
-        status_code: status_u16,
-        detail: None,
-        duration_ms: Some(start.elapsed().as_millis()),
-    });
-
-    let db = state.db.clone();
-    tokio::spawn(async move {
-        let _ = db
-            .insert_usage_log(&method_str, &auth_mode_str, &ip_hash, status_u16)
-            .await;
-    });
+    let status = resp.status().as_u16();
+    record_usage(
+        &state,
+        info,
+        auth_mode,
+        status,
+        Some(start.elapsed().as_millis()),
+    );
 
     resp
 }
 
 fn attach_rl_headers(
     headers: &mut axum::http::HeaderMap,
-    rl: &crate::services::rate_limit::RateLimitResult,
+    rl: &RateLimitResult,
 ) {
     if let Ok(v) = rl.limit.to_string().parse() {
         headers.insert(HeaderName::from_static("x-ratelimit-limit"), v);

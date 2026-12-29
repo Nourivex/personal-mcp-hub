@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use crate::principal::{AccessLevel, Principal};
 use crate::services::telegram_bot::{SendTelegramOptions, escape_html, send_telegram_message};
+use crate::services::vault::load_vault;
 use crate::state::AppState;
 use crate::tools::ToolCallResult;
 use crate::tools::telegram::resolve_user_telegram_credentials;
@@ -17,7 +18,9 @@ pub async fn blueprint_telegram_target(
     state: &AppState,
     principal: &Principal,
 ) -> Result<Option<(String, String)>, String> {
-    match resolve_user_telegram_credentials(state, principal.vault_id()).await {
+    // A read error must not fall through to the hub bot.
+    load_vault(state.db.as_ref(), principal, &state.env).await?;
+    match resolve_user_telegram_credentials(state, principal).await {
         Ok(creds) => Ok(Some(creds)),
         Err(_) if principal.level() == AccessLevel::Owner => Ok(None),
         Err(e) => Err(e),

@@ -35,6 +35,10 @@ pub struct EnvConfig {
 
     // Akses owner lewat direct Google login (lowercase)
     pub owner_emails: Vec<String>,
+
+    // Research tools (opsional)
+    pub openalex_api_key: String,
+    pub crossref_mailto: String,
 }
 
 impl EnvConfig {
@@ -190,6 +194,10 @@ impl EnvConfig {
             })
             .unwrap_or_default();
 
+        let optional = |key: &str| map.get(key).map(|s| s.trim().to_string()).unwrap_or_default();
+        let openalex_api_key = optional("OPENALEX_API_KEY");
+        let crossref_mailto = optional("CROSSREF_MAILTO");
+
         if !errors.is_empty() {
             return Err(format!("Invalid environment configuration:\n{}", errors.join("\n")));
         }
@@ -216,6 +224,8 @@ impl EnvConfig {
             n8n_base_url,
             monitored_urls,
             owner_emails,
+            openalex_api_key,
+            crossref_mailto,
         })
     }
 

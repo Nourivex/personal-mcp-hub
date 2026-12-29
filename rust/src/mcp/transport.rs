@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Instant;
 use std::task::{Context, Poll};
 
 use axum::{
@@ -21,6 +22,7 @@ use uuid::Uuid;
 
 use crate::mcp::server::{build_initialize_result, call_tool, list_tools_json};
 use crate::principal::Principal;
+use crate::services::sessions::{MAX_SESSION_ID_LEN, SSE_QUEUE_CAPACITY, StreamPermit};
 use crate::state::{AppState, McpSession, SseSession};
 
 #[derive(Debug, Clone)]
@@ -35,6 +37,30 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
         "error": { "code": code, "message": message.into() },
         "id": id,
     })
+}
+
+/// The trimmed `mcp-session-id` header, refused when longer than the limit.
+fn session_header(headers: &HeaderMap) -> Result<Option<&str>, Box<Response>> {
+    let sid = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if sid.is_some_and(|s| s.len() > MAX_SESSION_ID_LEN) {
+        return Err(Box::new(session_error(
+            StatusCode::BAD_REQUEST,
+            "Bad Request: mcp-session-id is too long",
+        )));
+    }
+    Ok(sid)
+}
+
+fn session_error(status: StatusCode, message: &str) -> Response {
+    (status, Json(jsonrpc_error(Value::Null, -32000, message))).into_response()
+}
+
+fn busy(message: &str) -> Response {
+    session_error(StatusCode::SERVICE_UNAVAILABLE, message)
 }
 
 fn jsonrpc_result(id: Value, result: Value) -> Value {
@@ -71,7 +97,7 @@ async fn process_jsonrpc_message(
         }
         "ping" => jsonrpc_result(req_id, json!({})),
         "tools/list" => {
-            let tools = list_tools_json(&session.principal);
+            let tools = list_tools_json(state, &session.principal).await;
             jsonrpc_result(req_id, json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -132,12 +158,10 @@ pub async fn handle_mcp_post(
             .into_response();
     };
 
-    let incoming_sid = headers
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
+    let incoming_sid = match session_header(&headers) {
+        Ok(sid) => sid.map(String::from),
+        Err(resp) => return *resp,
+    };
 
     let is_init = match &payload {
         Value::Object(obj) => obj.get("method").and_then(|v| v.as_str()) == Some("initialize"),
@@ -147,45 +171,31 @@ pub async fn handle_mcp_post(
         _ => false,
     };
 
-    let (session_id, session) = if let Some(sid) = incoming_sid {
-        let existing = {
-            let guard = state.mcp_sessions.read().await;
-            guard.get(&sid).cloned()
-        };
-        if let Some(mut s) = existing {
-            // Sesi tidak pernah meminjamkan identitas: selalu pakai token request ini.
-            s.principal = auth.principal;
-            (sid, s)
-        } else {
-            // Stateless auto-resume: jika container Render baru restart/bangun dari sleep,
-            // pulihkan sesi secara transparan dari AuthExtension request saat ini.
-            let resumed = McpSession {
-                principal: auth.principal,
-                client_label: auth.client_label,
-            };
-            let mut guard = state.mcp_sessions.write().await;
-            guard.insert(sid.clone(), resumed.clone());
-            (sid, resumed)
-        }
-    } else if is_init {
-        let sid = Uuid::new_v4().to_string();
-        let s = McpSession {
-            principal: auth.principal,
-            client_label: auth.client_label,
-        };
-        let mut guard = state.mcp_sessions.write().await;
-        guard.insert(sid.clone(), s.clone());
-        (sid, s)
-    } else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(jsonrpc_error(
-                Value::Null,
-                -32000,
+    let session_id = match incoming_sid {
+        Some(sid) => sid,
+        None if is_init => Uuid::new_v4().to_string(),
+        None => {
+            return session_error(
+                StatusCode::BAD_REQUEST,
                 "Bad Request: No valid session ID provided",
-            )),
-        )
-            .into_response();
+            );
+        }
+    };
+
+    // Sesi tidak pernah meminjamkan identitas: selalu pakai token request ini.
+    // Sesi yang tidak dikenal atau kedaluwarsa dipulihkan secara transparan.
+    let session = {
+        let mut guard = state.mcp_sessions.write().await;
+        let client_label = guard
+            .get(&session_id)
+            .map(|s| s.client_label.clone())
+            .unwrap_or(auth.client_label);
+        let session = McpSession {
+            principal: auth.principal,
+            client_label,
+        };
+        guard.touch(&session_id, session.clone(), Instant::now());
+        session
     };
 
     let mut resp_headers = HeaderMap::new();
@@ -216,43 +226,34 @@ pub async fn handle_mcp_post(
 
 pub async fn handle_mcp_get(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthExtension>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(sid) = headers
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(jsonrpc_error(
-                Value::Null,
-                -32000,
+    let sid = match session_header(&headers) {
+        Ok(Some(sid)) => sid,
+        Ok(None) => {
+            return session_error(
+                StatusCode::BAD_REQUEST,
                 "Bad Request: Invalid or missing mcp-session-id header",
-            )),
-        )
-            .into_response();
+            );
+        }
+        Err(resp) => return *resp,
+    };
+    let Some(permit) = state.streams.acquire(&auth.principal) else {
+        return busy("Too many open streams");
     };
 
-    let exists = {
-        let guard = state.mcp_sessions.read().await;
-        guard.contains_key(sid)
+    let session = McpSession {
+        principal: auth.principal,
+        client_label: auth.client_label,
     };
-    if !exists {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(jsonrpc_error(
-                Value::Null,
-                -32000,
-                "Session not found or expired",
-            )),
-        )
-            .into_response();
-    }
+    state
+        .mcp_sessions
+        .write()
+        .await
+        .touch(sid, session, Instant::now());
 
-    let stream = futures_empty_sse();
-    Sse::new(stream)
+    Sse::new(EmptySseStream { _permit: permit })
         .keep_alive(KeepAlive::default())
         .into_response()
 }
@@ -262,21 +263,15 @@ pub async fn handle_mcp_delete(
     Extension(auth): Extension<AuthExtension>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(sid) = headers
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(jsonrpc_error(
-                Value::Null,
-                -32000,
+    let sid = match session_header(&headers) {
+        Ok(Some(sid)) => sid,
+        Ok(None) => {
+            return session_error(
+                StatusCode::BAD_REQUEST,
                 "Bad Request: Invalid or missing mcp-session-id header",
-            )),
-        )
-            .into_response();
+            );
+        }
+        Err(resp) => return *resp,
     };
 
     let mut guard = state.mcp_sessions.write().await;
@@ -284,7 +279,7 @@ pub async fn handle_mcp_delete(
     let allowed = guard
         .get(sid)
         .is_some_and(|s| !s.principal.is_authenticated() || s.principal == auth.principal);
-    if allowed && guard.remove(sid).is_some() {
+    if allowed && guard.remove(sid) {
         StatusCode::NO_CONTENT.into_response()
     } else {
         (
@@ -303,8 +298,11 @@ pub async fn handle_sse_connect(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthExtension>,
 ) -> Response {
+    let Some(permit) = state.streams.acquire(&auth.principal) else {
+        return busy("Too many open streams");
+    };
     let session_id = Uuid::new_v4().to_string();
-    let (tx, rx) = mpsc::unbounded_channel::<String>();
+    let (tx, rx) = mpsc::channel::<String>(SSE_QUEUE_CAPACITY);
 
     {
         let mut guard = state.sse_sessions.write().await;
@@ -319,12 +317,13 @@ pub async fn handle_sse_connect(
     }
 
     let endpoint_event = format!("/messages?sessionId={session_id}");
-    let _ = tx.send(format!("endpoint::{endpoint_event}"));
+    let _ = tx.try_send(format!("endpoint::{endpoint_event}"));
 
     let stream = SseReceiverStream {
         rx,
         state,
         session_id,
+        _permit: permit,
     };
 
     Sse::new(stream)
@@ -333,9 +332,10 @@ pub async fn handle_sse_connect(
 }
 
 struct SseReceiverStream {
-    rx: mpsc::UnboundedReceiver<String>,
+    rx: mpsc::Receiver<String>,
     state: Arc<AppState>,
     session_id: String,
+    _permit: StreamPermit,
 }
 
 impl Drop for SseReceiverStream {
@@ -416,8 +416,19 @@ pub async fn handle_sse_message(
             .into_response();
     };
 
-    if let Some(resp) = process_jsonrpc_message(&state, &session, &payload).await {
-        let _ = tx.send(resp.to_string());
+    // Reserve the reply slot first, so a tool never runs when it cannot answer.
+    let slot = if payload.get("id").is_some() {
+        match tx.try_reserve() {
+            Ok(slot) => Some(slot),
+            Err(_) => return busy("Stream queue is full"),
+        }
+    } else {
+        None
+    };
+    if let Some(resp) = process_jsonrpc_message(&state, &session, &payload).await
+        && let Some(slot) = slot
+    {
+        slot.send(resp.to_string());
     }
 
     (StatusCode::ACCEPTED, "Accepted").into_response()
@@ -428,11 +439,9 @@ pub async fn close_all_mcp_sessions(state: &AppState) {
     state.sse_sessions.write().await.clear();
 }
 
-fn futures_empty_sse() -> EmptySseStream {
-    EmptySseStream
+struct EmptySseStream {
+    _permit: StreamPermit,
 }
-
-struct EmptySseStream;
 
 impl Stream for EmptySseStream {
     type Item = Result<Event, Infallible>;

@@ -1,13 +1,16 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 use personal_mcp_hub::app::build_router;
 use personal_mcp_hub::config::load_env;
 use personal_mcp_hub::mcp::transport::close_all_mcp_sessions;
 use personal_mcp_hub::services::db::SupabaseDb;
 use personal_mcp_hub::state::AppState;
+use personal_mcp_hub::tools::personal::scheduler;
 
 #[tokio::main]
 async fn main() {
@@ -53,6 +56,9 @@ async fn main() {
     let state = AppState::new(env, db, public_dir);
     let app = build_router(state.clone());
 
+    let (stop_scheduler, scheduler_stop) = watch::channel(false);
+    let reminders = tokio::spawn(scheduler::run(state.clone(), scheduler_stop));
+
     let addr = format!("0.0.0.0:{port}");
     let listener = TcpListener::bind(&addr)
         .await
@@ -63,12 +69,15 @@ async fn main() {
     println!("[Personal MCP Hub] Mode: Rust Axum Stateless Gateway");
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal(state))
+        .with_graceful_shutdown(shutdown_signal(state, stop_scheduler))
         .await
         .unwrap();
+
+    // Let an in-flight reminder be recorded; an unfinished one is retried after its lease.
+    let _ = tokio::time::timeout(Duration::from_secs(20), reminders).await;
 }
 
-async fn shutdown_signal(state: Arc<AppState>) {
+async fn shutdown_signal(state: Arc<AppState>, stop_scheduler: watch::Sender<bool>) {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -90,5 +99,6 @@ async fn shutdown_signal(state: Arc<AppState>) {
     }
 
     println!("\n[Personal MCP Hub] Shutting down...");
+    let _ = stop_scheduler.send(true);
     close_all_mcp_sessions(&state).await;
 }

@@ -16,12 +16,12 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use tower::ServiceExt;
 
-use common::{MockDb, read_body_json, read_body_str, test_env};
+use common::{MockDb, connect, read_body_json, read_body_str, test_env};
 use personal_mcp_hub::app::build_router;
 use personal_mcp_hub::config::EnvConfig;
 use personal_mcp_hub::dashboard::google_login_session;
 use personal_mcp_hub::oauth::create_personal_access_token;
-use personal_mcp_hub::principal::{AccessLevel, OwnerMarker, Principal};
+use personal_mcp_hub::principal::{AccessLevel, OWNER_VAULT_ID, OwnerMarker, Principal};
 use personal_mcp_hub::services::db::{DatabaseBackend, NewSentNewsItem};
 use personal_mcp_hub::services::vault::{
     UserIntegrationConfig, encrypt_secret, save_user_vault_config,
@@ -32,9 +32,11 @@ use personal_mcp_hub::tools::storage::blueprint_telegram_target;
 const SECRET: &str = "test_secret_token_1234567890";
 const ADMIN: &str = "admin@mcp.nour.web.id";
 const BOSS: &str = "boss@example.com";
-const OWNER_TOOL_COUNT: usize = 26;
-const USER_TOOL_COUNT: usize = 25;
-const GUEST_TOOL_COUNT: usize = 17;
+const OWNER_TOOL_COUNT: usize = 58;
+const USER_TOOL_COUNT: usize = 57;
+const GUEST_TOOL_COUNT: usize = 20;
+/// A User holding an Owner address without owner proof: no vault, no integrations.
+const NO_VAULT_TOOL_COUNT: usize = 28;
 
 struct Hub {
     app: axum::Router,
@@ -64,6 +66,13 @@ fn owner_env() -> EnvConfig {
 
 fn hub() -> Hub {
     hub_with(owner_env(), Arc::new(MockDb::default()))
+}
+
+/// Integration tools only show for connected accounts.
+async fn connect_accounts(hub: &Hub) {
+    for key in [OWNER_VAULT_ID, "alice@example.com", "me@example.com"] {
+        connect(&hub.db, key, &hub.state.env).await;
+    }
 }
 
 fn pat(email: &str) -> String {
@@ -230,7 +239,10 @@ fn principal_data_ids_cannot_collide_with_owner() {
     for marker in [OwnerMarker::Secret, OwnerMarker::Email] {
         let p = Principal::resolve(BOSS, Some(marker), &env);
         assert_eq!(p.level(), AccessLevel::Owner);
-        assert_eq!((p.vault_id(), p.owner_id()), (Some(BOSS), Some("owner")));
+        assert_eq!(
+            (p.vault_id(), p.owner_id()),
+            (Some(OWNER_VAULT_ID), Some("owner"))
+        );
     }
     // A matching email string alone never grants Owner.
     assert_eq!(
@@ -278,6 +290,7 @@ fn owner_emails_env_is_parsed_case_insensitively() {
 #[tokio::test]
 async fn telegram_inbox_is_owner_only_for_list_and_call() {
     let hub = hub();
+    connect_accounts(&hub).await;
     hub.db
         .insert_telegram_inbox_message(1, "PRIVATE-MESSAGE")
         .await
@@ -426,6 +439,7 @@ async fn passkey_cookie(hub: &Hub, email: &str) -> String {
 async fn secret_origin_owner_survives_every_derived_token() {
     // No OWNER_EMAILS: secret-based owners do not need the list.
     let hub = hub_with(test_env(10_000), Arc::new(MockDb::default()));
+    connect_accounts(&hub).await;
 
     assert_tool_count(
         &hub,
@@ -454,6 +468,7 @@ fn id_token(claims: Value) -> String {
 #[tokio::test]
 async fn google_origin_owner_propagates_and_is_rechecked() {
     let hub = hub();
+    connect_accounts(&hub).await;
     let (email, session) = google_login_session(
         &id_token(json!({"email": "Boss@Example.com", "email_verified": true})),
         &hub.state.env,
@@ -470,14 +485,15 @@ async fn google_origin_owner_propagates_and_is_rechecked() {
 
     // Address removed from OWNER_EMAILS: the same tokens drop to User.
     let removed = hub_with(test_env(10_000), hub.db.clone());
-    assert_tool_count(&removed, &tokens, USER_TOOL_COUNT).await;
+    assert_tool_count(&removed, &tokens, NO_VAULT_TOOL_COUNT).await;
     let refreshed = oauth_access_tokens(&removed, Some(&cookie), None).await;
-    assert_tool_count(&removed, &refreshed, USER_TOOL_COUNT).await;
+    assert_tool_count(&removed, &refreshed, NO_VAULT_TOOL_COUNT).await;
 }
 
 #[tokio::test]
 async fn google_login_requires_verified_email_and_ordinary_users_stay_users() {
     let hub = hub();
+    connect_accounts(&hub).await;
     for claims in [
         json!({"email": BOSS}),
         json!({"email": BOSS, "email_verified": false}),
@@ -513,6 +529,7 @@ fn sign(payload: Value, secret: &str) -> String {
 #[tokio::test]
 async fn legacy_tokens_are_users_and_forged_tokens_are_rejected() {
     let hub = hub();
+    connect_accounts(&hub).await;
     let exp = chrono::Utc::now().timestamp() + 600;
     for sub in [BOSS, ADMIN] {
         let legacy = [
@@ -525,7 +542,7 @@ async fn legacy_tokens_are_users_and_forged_tokens_are_rejected() {
                 SECRET,
             ),
         ];
-        assert_tool_count(&hub, &legacy, USER_TOOL_COUNT).await;
+        assert_tool_count(&hub, &legacy, NO_VAULT_TOOL_COUNT).await;
 
         let session = sign(
             json!({"typ": "dash_session", "sub": sub, "role": "admin", "login_at": "x", "exp": exp}),
@@ -533,7 +550,7 @@ async fn legacy_tokens_are_users_and_forged_tokens_are_rejected() {
         );
         let cookie = format!("mcp_pub_session={session}");
         let tokens = oauth_access_tokens(&hub, Some(&cookie), None).await;
-        assert_tool_count(&hub, &tokens, USER_TOOL_COUNT).await;
+        assert_tool_count(&hub, &tokens, NO_VAULT_TOOL_COUNT).await;
     }
 
     let claims =
@@ -588,6 +605,7 @@ async fn hub_with_fake_auth() -> (Hub, Arc<FakeAuth>) {
 #[tokio::test]
 async fn password_login_and_register_are_blocked_for_reserved_addresses() {
     let (hub, fake) = hub_with_fake_auth().await;
+    connect_accounts(&hub).await;
     for email in [BOSS, "BOSS@Example.com", ADMIN, " Admin@MCP.nour.web.id "] {
         for uri in ["/dashboard/auth/login", "/dashboard/auth/register"] {
             let resp = form_post(
@@ -624,6 +642,7 @@ async fn password_login_and_register_are_blocked_for_reserved_addresses() {
 #[tokio::test]
 async fn supabase_google_callback_requires_a_verified_google_identity() {
     let (hub, fake) = hub_with_fake_auth().await;
+    connect_accounts(&hub).await;
     let identity = |provider: &str, email: &str, verified: bool| {
         json!({"email": BOSS, "identities": [{
             "provider": provider,
@@ -657,7 +676,7 @@ async fn supabase_google_callback_requires_a_verified_google_identity() {
     let resp = send(&hub.app, callback(plain)).await;
     let cookie = session_cookie(&resp).expect("verified google identity");
     let tokens = oauth_access_tokens(&hub, Some(&cookie), None).await;
-    assert_tool_count(&hub, &tokens, USER_TOOL_COUNT).await;
+    assert_tool_count(&hub, &tokens, NO_VAULT_TOOL_COUNT).await;
 }
 
 // ---------- vault ----------
@@ -692,6 +711,7 @@ async fn unreadable_vault_is_never_overwritten() {
 #[tokio::test]
 async fn existing_session_never_lends_its_principal() {
     let hub = hub();
+    connect_accounts(&hub).await;
     let alice = pat("alice@example.com");
     let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
     let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
@@ -734,6 +754,7 @@ async fn existing_session_never_lends_its_principal() {
 #[tokio::test]
 async fn sse_message_requires_the_principal_that_opened_the_stream() {
     let hub = hub();
+    connect_accounts(&hub).await;
     let connect = Request::builder()
         .uri("/sse")
         .header(header::AUTHORIZATION, format!("Bearer {SECRET}"))

@@ -6,15 +6,15 @@ use crate::services::telegram_bot::{
     SendTelegramDocumentOptions, SendTelegramOptions, SendTelegramPhotoOptions,
     send_telegram_document, send_telegram_message, send_telegram_photo,
 };
-use crate::services::vault::get_user_vault_config;
+use crate::services::vault::load_vault;
 use crate::state::AppState;
 use crate::tools::ToolCallResult;
 
 pub(crate) async fn resolve_user_telegram_credentials(
     state: &AppState,
-    user_id: Option<&str>,
+    principal: &Principal,
 ) -> Result<(String, String), String> {
-    let cfg = get_user_vault_config(state.db.as_ref(), user_id, &state.env).await?;
+    let cfg = load_vault(state.db.as_ref(), principal, &state.env).await?;
     let bot_token = cfg
         .as_ref()
         .and_then(|c| c.telegram_bot_token.as_ref())
@@ -40,7 +40,6 @@ pub async fn send_telegram_digest(
     principal: &Principal,
     args: &Value,
 ) -> ToolCallResult {
-    let user_id = principal.vault_id();
     let Some(owner_id) = principal.owner_id() else {
         return ToolCallResult::error("Silakan login terlebih dahulu.");
     };
@@ -63,7 +62,7 @@ pub async fn send_telegram_digest(
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
 
-    let (bot_token, chat_id) = match resolve_user_telegram_credentials(state, user_id).await {
+    let (bot_token, chat_id) = match resolve_user_telegram_credentials(state, principal).await {
         Ok(c) => c,
         Err(msg) => return ToolCallResult::error(msg),
     };
@@ -120,10 +119,10 @@ pub async fn send_telegram_digest(
 
 pub async fn get_telegram_inbox(
     state: &AppState,
-    user_id: Option<&str>,
+    principal: &Principal,
     args: &Value,
 ) -> ToolCallResult {
-    if let Err(msg) = resolve_user_telegram_credentials(state, user_id).await {
+    if let Err(msg) = resolve_user_telegram_credentials(state, principal).await {
         return ToolCallResult::error(msg);
     }
 
@@ -156,7 +155,7 @@ pub async fn get_telegram_inbox(
 
 pub async fn tool_send_telegram_photo(
     state: &AppState,
-    user_id: Option<&str>,
+    principal: &Principal,
     args: &Value,
 ) -> ToolCallResult {
     let photo_url = args.get("photo_url").and_then(|v| v.as_str());
@@ -173,7 +172,7 @@ pub async fn tool_send_telegram_photo(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let (bot_token, chat_id) = match resolve_user_telegram_credentials(state, user_id).await {
+    let (bot_token, chat_id) = match resolve_user_telegram_credentials(state, principal).await {
         Ok(c) => c,
         Err(msg) => return ToolCallResult::error(msg),
     };
@@ -202,7 +201,7 @@ pub async fn tool_send_telegram_photo(
 
 pub async fn tool_send_telegram_document(
     state: &AppState,
-    user_id: Option<&str>,
+    principal: &Principal,
     args: &Value,
 ) -> ToolCallResult {
     let filename = args
@@ -222,7 +221,7 @@ pub async fn tool_send_telegram_document(
     }
 
     let caption = args.get("caption").and_then(|v| v.as_str());
-    let (bot_token, chat_id) = match resolve_user_telegram_credentials(state, user_id).await {
+    let (bot_token, chat_id) = match resolve_user_telegram_credentials(state, principal).await {
         Ok(c) => c,
         Err(msg) => return ToolCallResult::error(msg),
     };

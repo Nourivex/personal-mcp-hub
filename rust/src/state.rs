@@ -6,10 +6,12 @@ use tokio::sync::{RwLock, mpsc};
 
 use crate::config::EnvConfig;
 use crate::principal::Principal;
+use crate::research::ResearchClients;
 use crate::services::cache::TtlCache;
 use crate::services::db::DatabaseBackend;
 use crate::services::public_catalog::UsageTracker;
 use crate::services::rate_limit::IpRateLimiter;
+use crate::services::sessions::{SessionStore, StreamLimiter};
 
 #[derive(Debug, Clone)]
 pub struct McpSession {
@@ -20,7 +22,7 @@ pub struct McpSession {
 pub struct SseSession {
     pub principal: Principal,
     pub client_label: String,
-    pub tx: mpsc::UnboundedSender<String>,
+    pub tx: mpsc::Sender<String>,
 }
 
 pub struct AppState {
@@ -30,10 +32,12 @@ pub struct AppState {
     pub rate_limiter: IpRateLimiter,
     pub usage: UsageTracker,
     pub cache: TtlCache,
-    pub mcp_sessions: RwLock<HashMap<String, McpSession>>,
+    pub mcp_sessions: RwLock<SessionStore>,
     pub sse_sessions: RwLock<HashMap<String, SseSession>>,
+    pub streams: Arc<StreamLimiter>,
     pub public_dir: PathBuf,
     pub icon_data_uri: Option<String>,
+    pub research: ResearchClients,
 }
 
 impl AppState {
@@ -50,15 +54,19 @@ impl AppState {
                 format!("data:image/png;base64,{}", STANDARD.encode(bytes))
             });
 
+        let research = ResearchClients::new(&env);
+
         Arc::new(Self {
+            research,
             env,
             db,
             http,
             rate_limiter: IpRateLimiter::new(),
             usage: UsageTracker::new(),
             cache: TtlCache::new(128),
-            mcp_sessions: RwLock::new(HashMap::new()),
+            mcp_sessions: RwLock::new(SessionStore::default()),
             sse_sessions: RwLock::new(HashMap::new()),
+            streams: Arc::default(),
             public_dir,
             icon_data_uri,
         })

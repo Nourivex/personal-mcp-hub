@@ -15,7 +15,8 @@ use x509_parser::prelude::*;
 use crate::services::security::{
     FetchError, FetchRequest, SafeFetcher, redirect_target,
 };
-use crate::services::vault::get_user_vault_config;
+use crate::principal::Principal;
+use crate::services::vault::load_vault;
 use crate::state::AppState;
 use crate::tools::ToolCallResult;
 
@@ -186,17 +187,17 @@ pub fn parse_targets_arg(args: &Value) -> Vec<String> {
 
 pub async fn check_services_health(
     state: &AppState,
-    user_id: Option<&str>,
+    principal: &Principal,
     args: &Value,
 ) -> ToolCallResult {
-    check_services_health_with(&SafeFetcher::public(), state, user_id, args).await
+    check_services_health_with(&SafeFetcher::public(), state, principal, args).await
 }
 
 #[doc(hidden)]
 pub async fn check_services_health_with(
     fetcher: &SafeFetcher,
     state: &AppState,
-    user_id: Option<&str>,
+    principal: &Principal,
     args: &Value,
 ) -> ToolCallResult {
     let mut urls = parse_targets_arg(args);
@@ -206,11 +207,10 @@ pub async fn check_services_health_with(
         ));
     }
 
-    if urls.is_empty() && user_id.is_some() {
-        if let Ok(Some(cfg)) =
-            get_user_vault_config(state.db.as_ref(), user_id, &state.env).await
-        {
-            urls = cfg.monitored_urls.unwrap_or_default();
+    if urls.is_empty() {
+        match load_vault(state.db.as_ref(), principal, &state.env).await {
+            Ok(cfg) => urls = cfg.and_then(|c| c.monitored_urls).unwrap_or_default(),
+            Err(e) => return ToolCallResult::error(e),
         }
     }
 
@@ -255,7 +255,7 @@ pub async fn check_services_health_with(
 
 pub async fn trigger_n8n_webhook(
     state: &AppState,
-    user_id: Option<&str>,
+    principal: &Principal,
     args: &Value,
 ) -> ToolCallResult {
     let webhook_path = args
@@ -268,7 +268,7 @@ pub async fn trigger_n8n_webhook(
     }
     let payload = args.get("payload").cloned().unwrap_or_else(|| serde_json::json!({}));
 
-    let cfg = match get_user_vault_config(state.db.as_ref(), user_id, &state.env).await {
+    let cfg = match load_vault(state.db.as_ref(), principal, &state.env).await {
         Ok(c) => c,
         Err(e) => return ToolCallResult::error(e),
     };

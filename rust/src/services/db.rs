@@ -7,6 +7,10 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// Memories, reminders and blueprint search.
+pub mod personal;
+use personal::PersonalStore;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SentNewsRow {
     pub id: i64,
@@ -79,7 +83,7 @@ pub fn hash_url(url: &str) -> String {
 }
 
 #[async_trait]
-pub trait DatabaseBackend: Send + Sync {
+pub trait DatabaseBackend: PersonalStore + Send + Sync {
     // Blueprint dan riwayat berita: server memakai service role yang melewati RLS,
     // jadi setiap query wajib menulis dan memfilter owner_id.
     async fn insert_sent_news(
@@ -658,7 +662,10 @@ impl DatabaseBackend for SupabaseDb {
         struct CfgRow {
             encrypted_payload: Option<String>,
         }
-        let rows: Vec<CfgRow> = res.json().await.unwrap_or_default();
+        let rows: Vec<CfgRow> = res
+            .json()
+            .await
+            .map_err(|e| format!("Supabase getUserConfigEncrypted error: {e}"))?;
         Ok(rows.into_iter().next().and_then(|r| r.encrypted_payload))
     }
 

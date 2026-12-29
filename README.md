@@ -20,7 +20,7 @@ Dibuat oleh **Muhammad Affif | NOURIVEX** &bull; Website utama: **[nour.web.id](
 **Personal MCP Hub** adalah server **Model Context Protocol (MCP)** stateless berbasis **Rust (`Axum` + `Tokio`)** yang dirancang agar berjalan ultra-hemat RAM (~15–30 MB idle) di **Render.com Free Tier (512 MB RAM)** dengan dukungan **Supabase (PostgreSQL)**, **OAuth 2.1 + PKCE S256**, **Direct Google OAuth**, **AES-256-GCM Per-User Vault**, dan **Telegram Bot**.
 
 > **Manajemen Branch:**
-> - **`main`** — Implementasi aktif berbasis **Rust** di [`rust/`](./rust) (26 MCP tools, UI modern, `TtlCache`).
+> - **`main`** — Implementasi aktif berbasis **Rust** di [`rust/`](./rust) (58 MCP tools, UI modern, `TtlCache`).
 > - **`node_backup`** — Arsip lengkap versi **Node.js / TypeScript** sebelumnya.
 
 ---
@@ -39,7 +39,7 @@ Dibuat oleh **Muhammad Affif | NOURIVEX** &bull; Website utama: **[nour.web.id](
 - **Per-User Encrypted Vault (AES-256-GCM):**
   - Setiap pengguna di `/dashboard` menyimpan kredensial Telegram, n8n, **GitHub Personal Token** (untuk repo private), dan URL pantauan secara terenkripsi (`v1:<iv>:<tag>:<ciphertext>`).
 - **UI Modern & Live Telemetry:**
-  - Sticky glass topbar, 2-column Bento dashboard, filter & search 26 tools, in-memory `TtlCache`, dan live tool logs (`Client`, `Tool`, `Duration ms`).
+  - Sticky glass topbar, 2-column Bento dashboard, filter & search 58 tools, in-memory `TtlCache`, dan live tool logs (`Client`, `Tool`, `Duration ms`).
 
 ---
 
@@ -52,7 +52,7 @@ personal-mcp-hub/
 │   │   ├── config/env.rs      # Validasi environment variables
 │   │   ├── mcp/               # Streamable HTTP, Legacy SSE, & JSON-RPC router
 │   │   ├── services/          # Supabase PostgREST, Vault AES-256-GCM, TtlCache, Rate Limit, Telegram
-│   │   ├── tools/             # 26 MCP tools (news, infra, utility, telegram, storage)
+│   │   ├── tools/             # 58 MCP tools (news, infra, utility, telegram, storage, n8n, ai, personal)
 │   │   ├── oauth.rs           # OAuth 2.1, DCR, PKCE S256, PAT
 │   │   ├── dashboard.rs       # Bento Dashboard, Direct Google OAuth, Vault, Tokens, Live Logs
 │   │   └── public_page.rs     # Halaman publik (/), /privacy, /terms
@@ -102,7 +102,7 @@ cargo run                    # jalankan server di http://0.0.0.0:3000
 ## Dokumentasi Lanjutan
 
 - [Arsitektur & Keamanan](./docs/ARCHITECTURE.md)
-- [Referensi Lengkap 26 MCP Tools](./docs/TOOLS.md)
+- [Referensi Lengkap 58 MCP Tools](./docs/TOOLS.md)
 - [Panduan Setup Supabase & Deploy Render](./docs/DEPLOYMENT.md)
 - [Changelog](./CHANGELOG.md)
 
