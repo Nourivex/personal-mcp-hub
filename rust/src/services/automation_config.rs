@@ -10,6 +10,7 @@ use crate::services::vault::{UserIntegrationConfig, mask_secret};
 
 pub const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/openai/";
 pub const OPENAI_BASE: &str = "https://api.openai.com/v1/";
+pub const OPENROUTER_BASE: &str = "https://openrouter.ai/api/v1/";
 const MAX_KEY_LEN: usize = 4096;
 const MAX_MODEL_LEN: usize = 200;
 

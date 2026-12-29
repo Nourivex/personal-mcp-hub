@@ -57,19 +57,6 @@
     });
   });
 
-  all('[data-copy]', function (b) {
-    b.addEventListener('click', function () {
-      var input = document.getElementById(b.dataset.copy);
-      var label = b.querySelector('span');
-      var done = function () {
-        label.textContent = lang() === 'id' ? 'Tersalin' : 'Copied';
-        setTimeout(function () { label.textContent = label.getAttribute('data-i18n-' + lang()); }, 1400);
-      };
-      if (navigator.clipboard) navigator.clipboard.writeText(input.value).then(done, function () { input.select(); });
-      else input.select();
-    });
-  });
-
   var provider = document.getElementById('ai-provider');
   if (provider) {
     var base = document.getElementById('ai-base');
@@ -81,10 +68,10 @@
     sync();
   }
 
-  all('.seg button', function (b) {
+  all('.seg [data-filter]', function (b) {
     b.addEventListener('click', function () {
       document.querySelector('.log').setAttribute('data-filter', b.dataset.filter);
-      all('.seg button', function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+      all('.seg [data-filter]', function (o) { o.setAttribute('aria-pressed', String(o === b)); });
     });
   });
 

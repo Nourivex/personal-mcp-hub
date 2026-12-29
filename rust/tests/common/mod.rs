@@ -13,12 +13,12 @@ use serde_json::Value;
 use personal_mcp_hub::app::build_router;
 use personal_mcp_hub::config::EnvConfig;
 use personal_mcp_hub::services::automation_config::AutomationConfig;
-use personal_mcp_hub::services::vault::{
-    DeveloperIntegrations, UserIntegrationConfig, save_user_vault_config,
-};
 use personal_mcp_hub::services::db::{
     DatabaseBackend, NewPersonalToken, NewSentNewsItem, PersonalTokenRow, ProjectBlueprintRow,
     ProjectBlueprintSummary, SentNewsRow, TelegramInboxRow, hash_url,
+};
+use personal_mcp_hub::services::vault::{
+    DeveloperIntegrations, UserIntegrationConfig, save_user_vault_config,
 };
 use personal_mcp_hub::state::AppState;
 
@@ -323,6 +323,9 @@ pub fn test_env(rate_limit_max: u32) -> EnvConfig {
         n8n_base_url: "http://n8n:5678".to_string(),
         monitored_urls: vec![],
         owner_emails: vec![],
+        github_oauth_client_id: String::new(),
+        github_oauth_client_secret: String::new(),
+        trello_api_key: String::new(),
         openalex_api_key: String::new(),
         crossref_mailto: String::new(),
     }

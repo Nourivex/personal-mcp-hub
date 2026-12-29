@@ -1,10 +1,9 @@
 //! The signed-in dashboard page: overview, integrations and activity.
 
-use super::ui::{Status, Tile, field, form, secret, text};
-use super::{
-    NO_VAULT, SAVED_NOTICE, SAVED_NOTICE_ID, SVG_COPY, SVG_GLOBE, THEME_LANG_INIT_SCRIPT,
-    automation, i18n_client_script, icons, integrations,
-};
+use super::connect::Service;
+use super::ui::{Status, Tile, connect_first, field, form, get_key, secret, text};
+use super::{NO_VAULT, SAVED_NOTICE, SAVED_NOTICE_ID, automation, icons, integrations};
+use crate::config::EnvConfig;
 use crate::oauth::escape_html_attr;
 use crate::principal::AccessLevel;
 use crate::services::db::PersonalTokenRow;
@@ -12,9 +11,9 @@ use crate::services::public_catalog::UsageLogEntry;
 use crate::services::vault::{
     MaskedUserIntegrationView, UserIntegrationConfig, to_masked_vault_view,
 };
+use crate::shell::{self, copy_button};
 use crate::state::AppState;
 
-const PAGE_CSS: &str = include_str!("page.css");
 const PAGE_JS: &str = include_str!("page.js");
 
 /// Restores the last view before the first paint, so saving a form returns to it.
@@ -52,6 +51,9 @@ fn notice_id(notice: &str) -> Option<&'static str> {
         "GitHub connection succeeded." => "Koneksi ke GitHub berhasil.",
         "Vercel connection succeeded." => "Koneksi ke Vercel berhasil.",
         "Trello connection succeeded." => "Koneksi ke Trello berhasil.",
+        "OpenRouter connected." => "OpenRouter terhubung.",
+        "GitHub connected." => "GitHub terhubung.",
+        "Trello connected." => "Trello terhubung.",
         "Integration disconnected." => "Integrasi diputuskan.",
         "Zotero connected. Reconnect your MCP client to refresh tools." => {
             "Zotero terhubung. Sambungkan ulang klien MCP untuk memuat tool."
@@ -70,9 +72,16 @@ fn notice_id(notice: &str) -> Option<&'static str> {
 
 fn notice_box(notice: &str) -> String {
     let lower = notice.to_lowercase();
-    let is_error = ["failed", "gagal", "not saved", "not changed", "rejected"]
-        .iter()
-        .any(|w| lower.contains(w));
+    let is_error = [
+        "failed",
+        "gagal",
+        "not saved",
+        "not changed",
+        "not connected",
+        "rejected",
+    ]
+    .iter()
+    .any(|w| lower.contains(w));
     let class = if is_error {
         "notice notice-err"
     } else {
@@ -83,13 +92,6 @@ fn notice_box(notice: &str) -> String {
         .map(|id| format!(r#" data-i18n-en="{shown}" data-i18n-id="{id}""#))
         .unwrap_or_default();
     format!(r#"<div role="status" class="{class}"{i18n}>{shown}</div>"#)
-}
-
-fn copy_button(target: &str) -> String {
-    format!(
-        r#"<button type="button" class="btn" data-copy="{target}">{SVG_COPY}{}</button>"#,
-        text("span", "", ("Copy", "Salin"))
-    )
 }
 
 fn endpoint(
@@ -203,8 +205,38 @@ fn telegram(view: &MaskedUserIntegrationView) -> Tile {
     }
 }
 
-fn github(view: &MaskedUserIntegrationView) -> Tile {
+fn github(view: &MaskedUserIntegrationView, env: &EnvConfig) -> Tile {
     let on = view.has_github_token;
+    let manual = form(
+        "/dashboard/config",
+        &secret(
+            "gh-token",
+            "github_token",
+            ("Personal access token", "Personal access token"),
+            &view.github_token_masked,
+            "github_pat_...",
+        ),
+        on.then_some("/dashboard/integrations/github/test"),
+        on.then_some("/dashboard/integrations/github/disconnect"),
+    );
+    let body = if on {
+        manual
+    } else if Service::Github.available(env) {
+        connect_first(
+            "github",
+            ("Connect with GitHub", "Hubungkan dengan GitHub"),
+            (
+                "GitHub will ask for access to all your repositories. Use a token to limit it to a few.",
+                "GitHub akan meminta akses ke semua repo Anda. Pakai token jika ingin membatasi ke beberapa repo.",
+            ),
+            &manual,
+        )
+    } else {
+        get_key(
+            "https://github.com/settings/personal-access-tokens/new?name=Personal%20MCP%20Hub&contents=read&issues=write",
+            ("Create a token at GitHub", "Buat token di GitHub"),
+        ) + &manual
+    };
     Tile {
         key: "github",
         icon: icons::GITHUB,
@@ -214,22 +246,11 @@ fn github(view: &MaskedUserIntegrationView) -> Tile {
             "Baca repo dan buat issue.",
         ),
         intro: (
-            "A fine-grained token with read access is enough. Add Issues write to open issues.",
-            "Token fine-grained dengan akses baca sudah cukup. Tambahkan Issues write untuk membuat issue.",
+            "Lets your AI client read your repositories and open issues when you ask.",
+            "Klien AI bisa membaca repo dan membuat issue saat Anda minta.",
         ),
         status: Status::from_connected(on),
-        body: form(
-            "/dashboard/config",
-            &secret(
-                "gh-token",
-                "github_token",
-                ("Personal access token", "Personal access token"),
-                &view.github_token_masked,
-                "github_pat_...",
-            ),
-            on.then_some("/dashboard/integrations/github/test"),
-            on.then_some("/dashboard/integrations/github/disconnect"),
-        ),
+        body,
     }
 }
 
@@ -263,17 +284,17 @@ fn sites(view: &MaskedUserIntegrationView) -> Tile {
     }
 }
 
-fn tiles(cfg: Option<&UserIntegrationConfig>) -> Vec<Tile> {
+fn tiles(cfg: Option<&UserIntegrationConfig>, env: &EnvConfig) -> Vec<Tile> {
     let view = to_masked_vault_view(cfg);
     let [n8n, ai] = automation::tiles(&view);
-    let [vercel, trello] = integrations::tiles(cfg);
+    let [vercel, trello] = integrations::tiles(cfg, env);
     let zotero = crate::research::dashboard::tile(&view.zotero);
     vec![
         telegram(&view),
         n8n,
         ai,
         zotero,
-        github(&view),
+        github(&view, env),
         vercel,
         trello,
         sites(&view),
@@ -399,7 +420,7 @@ pub(super) fn render(page: &DashboardPage<'_>) -> String {
             )
         }
         Ok(cfg) => {
-            let tiles = tiles(cfg.as_ref());
+            let tiles = tiles(cfg.as_ref(), &page.state.env);
             let on = tiles.iter().filter(|t| t.status != Status::Off).count();
             let grid: String = tiles.iter().enumerate().map(|(i, t)| t.render(i)).collect();
             let vault = if cfg.is_some() {
@@ -536,26 +557,12 @@ pub(super) fn render(page: &DashboardPage<'_>) -> String {
         + &nav("integrations", ("Integrations", "Integrasi"), &tile_count)
         + &nav("activity", ("Activity", "Aktivitas"), "");
 
-    format!(
-        r##"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Dashboard | Personal MCP Hub</title>
-  <link rel="icon" href="/favicon.ico" />
-  <link rel="preload" href="/fonts/plus-jakarta-sans.woff2" as="font" type="font/woff2" crossorigin />
-  {THEME_LANG_INIT_SCRIPT}
-  {VIEW_INIT_SCRIPT}
-  <style>{PAGE_CSS}</style>
-</head>
-<body>
-  <header class="bar"><div class="wrap">
-    <a class="brand" href="/"><img src="/icon.png" alt="" width="32" height="32" />Personal MCP</a>
+    let body = format!(
+        r##"<header class="bar"><div class="wrap">
+    {brand}
     <nav class="tabs" aria-label="Dashboard">{tabs}</nav>
     <div class="tools">
-      <button id="lang-toggle" type="button" class="icon-btn" onclick="toggleLang()" aria-label="Bahasa / Language">{SVG_GLOBE}<span id="lang-label">EN</span></button>
-      <button id="theme-toggle" type="button" class="icon-btn" onclick="toggleTheme()" aria-label="Tema / Theme"></button>
+      {switches}
       <details class="menu"><summary aria-label="Akun / Account">{avatar}</summary><div class="menu-panel">
         <div class="who">{email}</div>
         {level}
@@ -568,11 +575,9 @@ pub(super) fn render(page: &DashboardPage<'_>) -> String {
     <section id="overview" class="view">{overview}</section>
     <section id="integrations" class="view">{integrations_head}{integrations_body}</section>
     <section id="activity" class="view">{activity_head}{activity}</section>
-  </div></main>
-  <script>{client_script}</script>
-  <script>{PAGE_JS}</script>
-</body>
-</html>"##,
+  </div></main>"##,
+        brand = shell::brand(),
+        switches = shell::switches(),
         avatar = page
             .email
             .chars()
@@ -605,6 +610,11 @@ pub(super) fn render(page: &DashboardPage<'_>) -> String {
             &filter,
         ),
         activity = activity(&usage.recent_logs),
-        client_script = i18n_client_script(),
-    )
+    );
+    shell::document(shell::Document {
+        title: "Dashboard | Personal MCP Hub",
+        head: VIEW_INIT_SCRIPT,
+        body: &body,
+        script: PAGE_JS,
+    })
 }

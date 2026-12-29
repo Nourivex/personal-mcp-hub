@@ -27,7 +27,11 @@ use crate::services::vault::{
 };
 use crate::state::AppState;
 
+use self::ui::text;
+use crate::shell;
+
 mod automation;
+pub mod connect;
 pub(crate) mod icons;
 /// GitHub, Vercel and Trello.
 mod integrations;
@@ -44,10 +48,6 @@ const SAVED_NOTICE_ID: &str = "Konfigurasi tersimpan. Sambungkan ulang klien MCP
 
 const NO_VAULT: &str = "This sign-in method has no access to a vault for this address. Sign in with Google or the passkey.";
 
-const SVG_SUN: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>"#;
-const SVG_MOON: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>"#;
-const SVG_GLOBE: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>"#;
-const SVG_COPY: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"#;
 
 pub(crate) fn build_cookie<'a>(name: &'a str, value: String, env: &EnvConfig, max_age_sec: i64) -> Cookie<'a> {
     let mut c = Cookie::new(name, value);
@@ -128,268 +128,97 @@ pub(crate) fn parse_form_or_json(headers: &HeaderMap, body: &Bytes) -> HashMap<S
     map
 }
 
-const THEME_LANG_INIT_SCRIPT: &str = r#"<script>
-(function () {
-  var savedTheme = localStorage.getItem('mcp-theme');
-  var preferDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  document.documentElement.setAttribute('data-theme', savedTheme || (preferDark ? 'dark' : 'light'));
-  var savedLang = localStorage.getItem('mcp-lang') || 'en';
-  document.documentElement.setAttribute('data-lang', savedLang);
-  document.documentElement.lang = savedLang;
-})();
-</script>"#;
-
-const SHARED_THEME_CSS: &str = r#"
-  :root {
-    --bg: #F6F8FC;
-    --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56, 189, 248, 0.14), transparent);
-    --surface: rgba(255, 255, 255, 0.9);
-    --surface-solid: #FFFFFF;
-    --surface-2: #F1F5F9;
-    --border: rgba(15, 23, 42, 0.09);
-    --border-strong: rgba(15, 23, 42, 0.16);
-    --text: #0F172A;
-    --muted: #475569;
-    --dim: #64748B;
-    --accent: #0284C7;
-    --accent-2: #4F46E5;
-    --primary-bg: #0F172A;
-    --primary-text: #FFFFFF;
-    --ok-bg: rgba(16, 185, 129, 0.1);
-    --ok-text: #059669;
-    --ok-border: rgba(16, 185, 129, 0.28);
-    --err-bg: rgba(239, 68, 68, 0.1);
-    --err-text: #DC2626;
-    --err-border: rgba(239, 68, 68, 0.28);
-    --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.04);
-    --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  }
-  html[data-theme="dark"] {
-    --bg: #07090E;
-    --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56, 189, 248, 0.16), transparent);
-    --surface: rgba(17, 20, 28, 0.84);
-    --surface-solid: #11141C;
-    --surface-2: #181C27;
-    --border: rgba(255, 255, 255, 0.09);
-    --border-strong: rgba(255, 255, 255, 0.16);
-    --text: #F8FAFC;
-    --muted: #94A3B8;
-    --dim: #64748B;
-    --accent: #38BDF8;
-    --accent-2: #818CF8;
-    --primary-bg: #F8FAFC;
-    --primary-text: #09090B;
-    --ok-bg: rgba(16, 185, 129, 0.12);
-    --ok-text: #34D399;
-    --ok-border: rgba(16, 185, 129, 0.3);
-    --err-bg: rgba(239, 68, 68, 0.12);
-    --err-text: #F87171;
-    --err-border: rgba(239, 68, 68, 0.3);
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.35);
-  }
-"#;
-
-fn i18n_client_script() -> String {
-    format!(
-        r#"
-  var SUN_SVG = '{SVG_SUN}';
-  var MOON_SVG = '{SVG_MOON}';
-  function updateThemeBtn() {{
-    var cur = document.documentElement.getAttribute('data-theme') || 'light';
-    document.getElementById('theme-toggle').innerHTML = cur === 'dark' ? (SUN_SVG + ' Light') : (MOON_SVG + ' Dark');
-  }}
-  function toggleTheme() {{
-    var cur = document.documentElement.getAttribute('data-theme') || 'light';
-    var next = cur === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
-    localStorage.setItem('mcp-theme', next);
-    updateThemeBtn();
-  }}
-  function applyLang(lang) {{
-    document.documentElement.setAttribute('data-lang', lang);
-    document.documentElement.lang = lang;
-    var lbl = document.getElementById('lang-label');
-    if (lbl) lbl.textContent = lang.toUpperCase();
-    var nodes = document.querySelectorAll('[data-i18n-en]');
-    for (var i = 0; i < nodes.length; i++) {{
-      var el = nodes[i];
-      var val = el.getAttribute('data-i18n-' + lang);
-      if (val !== null) el.textContent = val;
-    }}
-  }}
-  function toggleLang() {{
-    var cur = document.documentElement.getAttribute('data-lang') || 'en';
-    var next = cur === 'en' ? 'id' : 'en';
-    localStorage.setItem('mcp-lang', next);
-    applyLang(next);
-  }}
-  updateThemeBtn();
-  applyLang(document.documentElement.getAttribute('data-lang') || 'en');
-"#
-    )
-}
-
 fn render_auth_page(
     google_url: &str,
     show_admin: bool,
     error: Option<&str>,
     notice: Option<&str>,
 ) -> String {
-    let err_box = error
-        .map(|e| format!(r#"<div style="background:var(--err-bg);border:1px solid var(--err-border);color:var(--err-text);padding:10px 12px;border-radius:8px;margin-bottom:14px;font-size:12.5px;">{}</div>"#, escape_html_attr(e)))
-        .unwrap_or_default();
-    let ok_box = notice
-        .map(|n| format!(r#"<div style="background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok-text);padding:10px 12px;border-radius:8px;margin-bottom:14px;font-size:12.5px;">{}</div>"#, escape_html_attr(n)))
-        .unwrap_or_default();
-
-    let admin_section = if show_admin {
-        r#"<div style="margin-top:18px;padding-top:16px;border-top:1px dashed var(--border);">
-        <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:8px;">Owner Access</div>
-        <form method="POST" action="/dashboard/auth/login">
-          <input name="email" type="hidden" value="admin@mcp.nour.web.id" />
-          <label for="admin-pass">Passkey</label>
-          <input id="admin-pass" name="password" type="password" required placeholder="Enter owner passkey" />
-          <button type="submit" class="btn-alt">Sign in as Owner</button>
-        </form>
-      </div>"#
-    } else {
-        ""
+    let email = |id: &str| {
+        format!(
+            r#"<div class="field">{}<input id="{id}" name="email" class="input" type="email" autocomplete="email" required placeholder="you@example.com" /></div>"#,
+            text("label", &format!(r#"for="{id}""#), ("Email", "Email")),
+        )
     };
-
-    let client_script = i18n_client_script();
-
-    format!(
-        r##"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Sign In — Personal MCP Hub</title>
-  <link rel="icon" href="/favicon.ico" />
-  {THEME_LANG_INIT_SCRIPT}
-  <style>
-    {SHARED_THEME_CSS}
-    * {{ box-sizing: border-box; }}
-    body {{ margin: 0; font-family: var(--sans); background-color: var(--bg); background-image: var(--bg-glow); background-attachment: fixed; color: var(--text); display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 18px; -webkit-font-smoothing: antialiased; }}
-    .box {{ background: var(--surface); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid var(--border); border-radius: 20px; max-width: 440px; width: 100%; padding: 28px; box-shadow: var(--shadow); }}
-    label {{ display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }}
-    input {{ width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 13px; margin-bottom: 12px; outline: none; }}
-    input:focus {{ border-color: var(--accent); }}
-    .btn {{ width: 100%; padding: 10px 14px; border-radius: 10px; border: none; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #FFFFFF; font-size: 13.5px; font-weight: 600; cursor: pointer; }}
-    .btn-alt {{ width: 100%; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 13.5px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 10px; }}
-    .tabs {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 16px 0; background: var(--surface-2); padding: 4px; border-radius: 11px; border: 1px solid var(--border); }}
-    .tab-btn {{ padding: 8px; border: none; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; }}
-    .tab-btn.active {{ background: var(--surface-solid); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.08); }}
-    .panel {{ display: none; }}
-    .panel.active {{ display: block; }}
-  </style>
-</head>
-<body>
-  <div class="box">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:16px;">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <img src="/icon.png" alt="MCP Hub" width="38" height="38" style="border-radius:10px;border:1px solid var(--border);" />
-        <div>
-          <div style="font-size:15.5px;font-weight:700;">Personal MCP Dashboard</div>
-          <div style="font-size:12px;color:var(--muted);" data-i18n-en="Manage Tokens &amp; Private Integrations" data-i18n-id="Kelola Token &amp; Integrasi Pribadi">Manage Tokens &amp; Private Integrations</div>
-        </div>
-      </div>
-      <div style="display:flex;gap:6px;">
-        <button id="lang-toggle" type="button" class="btn-alt" style="width:auto;padding:6px 9px;font-size:12px;" onclick="toggleLang()">{SVG_GLOBE} <span id="lang-label">EN</span></button>
-        <button id="theme-toggle" type="button" class="btn-alt" style="width:auto;padding:6px 9px;font-size:12px;" onclick="toggleTheme()"></button>
-      </div>
-    </div>
-
-    {err_box}
-    {ok_box}
-
-    <a href="{google_url_attr}" class="btn-alt" style="margin-bottom:4px;">
-      <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true">
-        <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
-        <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
-        <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
-        <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
-      </svg>
-      <span data-i18n-en="Continue with Google" data-i18n-id="Masuk dengan Google">Continue with Google</span>
-    </a>
-
-    <div class="tabs">
-      <button id="tab-login" type="button" class="tab-btn active" onclick="switchAuthTab('login')" data-i18n-en="Sign In with Email" data-i18n-id="Masuk dengan Email">Sign In with Email</button>
-      <button id="tab-reg" type="button" class="tab-btn" onclick="switchAuthTab('reg')" data-i18n-en="Create Account" data-i18n-id="Daftar Akun Baru">Create Account</button>
-    </div>
-
-    <div id="panel-login" class="panel active">
-      <form method="POST" action="/dashboard/auth/login" autocomplete="on">
-        <label for="login-email" data-i18n-en="Email Address" data-i18n-id="Alamat Email">Email Address</label>
-        <input id="login-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
-        <label for="login-pass" data-i18n-en="Password" data-i18n-id="Kata Sandi">Password</label>
-        <input id="login-pass" name="password" type="password" autocomplete="current-password" required placeholder="••••••••" />
-        <button type="submit" class="btn" data-i18n-en="Sign In" data-i18n-id="Masuk">Sign In</button>
-      </form>
-    </div>
-
-    <div id="panel-reg" class="panel">
-      <form method="POST" action="/dashboard/auth/register" autocomplete="on">
-        <label for="reg-email" data-i18n-en="Email Address" data-i18n-id="Alamat Email">Email Address</label>
-        <input id="reg-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
-        <label for="reg-pass" data-i18n-en="Create Password (min. 6 characters)" data-i18n-id="Buat Kata Sandi (minimal 6 karakter)">Create Password (min. 6 characters)</label>
-        <input id="reg-pass" name="password" type="password" autocomplete="new-password" minlength="6" required placeholder="••••••••" />
-        <button type="submit" class="btn" data-i18n-en="Create Account" data-i18n-id="Buat Akun">Create Account</button>
-      </form>
-    </div>
-
-    {admin_section}
-
-    <div style="margin-top:16px;text-align:center;">
-      <a href="/" style="font-size:12.5px;color:var(--muted);text-decoration:none;" data-i18n-en="← Back to Home" data-i18n-id="← Kembali ke Beranda">&larr; Back to Home</a>
-    </div>
-  </div>
-  <script>
-    {client_script}
-    function switchAuthTab(mode) {{
-      document.getElementById('tab-login').classList.toggle('active', mode === 'login');
-      document.getElementById('tab-reg').classList.toggle('active', mode === 'reg');
-      document.getElementById('panel-login').classList.toggle('active', mode === 'login');
-      document.getElementById('panel-reg').classList.toggle('active', mode === 'reg');
-    }}
-  </script>
-</body>
-</html>"##,
-        google_url_attr = escape_html_attr(google_url),
-    )
+    let password = |id: &str, label, attrs: &str| {
+        format!(
+            r#"<div class="field">{}<input id="{id}" name="password" class="input" type="password" required {attrs} /></div>"#,
+            text("label", &format!(r#"for="{id}""#), label),
+        )
+    };
+    let submit = |copy| text("button", r#"type="submit" class="btn btn-primary wide""#, copy);
+    let owner = if show_admin {
+        format!(
+            r#"<hr /><form class="fields" method="POST" action="/dashboard/auth/login"><input name="email" type="hidden" value="{ADMIN_EMAIL}" />{}{}</form>"#,
+            password(
+                "admin-pass",
+                ("Owner passkey", "Passkey Owner"),
+                r#"autocomplete="current-password""#
+            ),
+            text(
+                "button",
+                r#"type="submit" class="btn wide""#,
+                ("Sign in as Owner", "Masuk sebagai Owner")
+            ),
+        )
+    } else {
+        String::new()
+    };
+    let notice = notice
+        .map(|n| format!(r#"<div role="status" class="notice">{}</div>"#, escape_html_attr(n)))
+        .unwrap_or_default();
+    let card = format!(
+        r#"{title}{intro}{error}{notice}{google}{or}{tabs}
+<form id="panel-login" class="fields" method="POST" action="/dashboard/auth/login">{login_email}{login_pass}{sign_in}</form>
+<form id="panel-reg" class="fields" method="POST" action="/dashboard/auth/register" hidden>{reg_email}{reg_pass}{sign_up}</form>{owner}"#,
+        title = text("h1", "", ("Sign in", "Masuk")),
+        intro = text(
+            "p",
+            "",
+            (
+                "Manage your tokens and connect your own services.",
+                "Kelola token dan hubungkan layanan milik Anda."
+            )
+        ),
+        error = shell::error_box(error),
+        google = shell::google_button(google_url),
+        or = text("div", r#"class="or""#, ("or with email", "atau dengan email")),
+        tabs = shell::segments(&[
+            ("panel-login", ("Sign in", "Masuk")),
+            ("panel-reg", ("Create account", "Daftar")),
+        ]),
+        login_email = email("login-email"),
+        login_pass = password(
+            "login-pass",
+            ("Password", "Kata sandi"),
+            r#"autocomplete="current-password""#
+        ),
+        sign_in = submit(("Sign in", "Masuk")),
+        reg_email = email("reg-email"),
+        reg_pass = password(
+            "reg-pass",
+            ("Password (at least 6 characters)", "Kata sandi (minimal 6 karakter)"),
+            r#"autocomplete="new-password" minlength="6""#
+        ),
+        sign_up = submit(("Create account", "Buat akun")),
+    );
+    shell::card_page("Sign in | Personal MCP Hub", &card)
 }
 
 fn render_google_callback_bridge_html() -> String {
-    format!(
-        r##"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <title>Completing Google Sign-In...</title>
-  {THEME_LANG_INIT_SCRIPT}
-  <style>{SHARED_THEME_CSS}</style>
-</head>
-<body style="font-family:var(--sans);background:var(--bg);color:var(--text);display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">
-  <div id="status" style="font-size:14px;color:var(--muted);">Completing Google sign-in...</div>
-  <script>
-    (function () {{
-      var hash = window.location.hash ? window.location.hash.substring(1) : '';
-      var params = new URLSearchParams(hash);
-      var accessToken = params.get('access_token');
-      var err = params.get('error_description') || params.get('error');
-      if (accessToken) {{
-        window.location.replace('/dashboard/auth/callback?access_token=' + encodeURIComponent(accessToken));
-      }} else if (err) {{
-        window.location.replace('/dashboard?auth_error=' + encodeURIComponent(err));
-      }} else {{
-        window.location.replace('/dashboard');
-      }}
-    }})();
-  </script>
-</body>
-</html>"##
-    )
+    shell::document(shell::Document {
+        title: "Google | Personal MCP Hub",
+        body: r#"<main class="solo"><p class="muted" data-i18n-en="Completing sign in..." data-i18n-id="Menyelesaikan proses masuk...">Completing sign in...</p></main>"#,
+        script: r#"(function () {
+  var params = new URLSearchParams(location.hash.slice(1));
+  var token = params.get('access_token');
+  var err = params.get('error_description') || params.get('error');
+  if (token) location.replace('/dashboard/auth/callback?access_token=' + encodeURIComponent(token));
+  else if (err) location.replace('/dashboard?auth_error=' + encodeURIComponent(err));
+  else location.replace('/dashboard');
+})();"#,
+        ..Default::default()
+    })
 }
 
 async fn dashboard_get(
@@ -1308,6 +1137,7 @@ pub fn dashboard_routes() -> Router<Arc<AppState>> {
         .route("/dashboard/config/delete", post(dashboard_config_delete))
         .route("/dashboard/tokens", post(dashboard_tokens_create))
         .route("/dashboard/tokens/{id}/revoke", post(dashboard_tokens_revoke))
+        .merge(connect::routes())
         .merge(automation::routes())
         .merge(integrations::routes())
 }

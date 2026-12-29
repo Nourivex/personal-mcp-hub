@@ -55,12 +55,12 @@ async fn home_handler(State(state): State<Arc<AppState>>) -> Response {
     Html(render_public_home_page(&state, persistent_total, unique_users)).into_response()
 }
 
-async fn privacy_handler(State(state): State<Arc<AppState>>) -> Response {
-    Html(render_legal_page(&state, true)).into_response()
+async fn privacy_handler() -> Response {
+    Html(render_legal_page(true)).into_response()
 }
 
-async fn terms_handler(State(state): State<Arc<AppState>>) -> Response {
-    Html(render_legal_page(&state, false)).into_response()
+async fn terms_handler() -> Response {
+    Html(render_legal_page(false)).into_response()
 }
 
 async fn health_handler() -> Response {

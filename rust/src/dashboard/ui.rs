@@ -82,6 +82,29 @@ pub(crate) fn form(
     )
 }
 
+/// Offers the one-click connection, with the manual form folded away.
+pub(crate) fn connect_first(service: &str, label: Copy2, note: Copy2, manual: &str) -> String {
+    format!(
+        r#"<div class="connect">{}{}</div><details class="fold">{}{manual}</details>"#,
+        text(
+            "a",
+            &format!(r#"class="btn btn-primary wide" href="/dashboard/connect/{service}""#),
+            label
+        ),
+        text("p", "", note),
+        text("summary", "", ("Enter a key yourself", "Isi key sendiri")),
+    )
+}
+
+/// Opens the page of the service where its key is made.
+pub(crate) fn get_key(url: &str, label: Copy2) -> String {
+    text(
+        "a",
+        &format!(r#"class="btn get-key" href="{url}" target="_blank" rel="noopener noreferrer""#),
+        label,
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
     Off,

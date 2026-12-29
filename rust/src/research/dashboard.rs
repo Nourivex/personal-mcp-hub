@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use super::zotero::{ZoteroLink, inspect_key};
 use crate::dashboard::icons::ZOTERO;
-use crate::dashboard::ui::{Status, Tile, form, secret, text};
+use crate::dashboard::ui::{Status, Tile, form, get_key, secret, text};
 use crate::dashboard::{CONFIG_NOTICE_COOKIE, build_cookie, dashboard_session, parse_form_or_json};
 use crate::principal::Principal;
 use crate::services::vault::{UserIntegrationConfig, load_vault, mask_secret, save_vault};
@@ -68,6 +68,11 @@ pub(crate) fn tile(view: &ZoteroView) -> Tile {
             )
         };
         body = text("p", r#"class="dlg-intro""#, access) + &body;
+    } else {
+        body = get_key(
+            "https://www.zotero.org/settings/keys/new?name=Personal%20MCP%20Hub&library_access=1&notes_access=1&write_access=1",
+            ("Create a key at Zotero", "Buat key di Zotero"),
+        ) + &body;
     }
     Tile {
         key: "zotero",

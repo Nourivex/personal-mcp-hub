@@ -7,5 +7,6 @@ pub mod principal;
 pub mod public_page;
 pub mod research;
 pub mod services;
+mod shell;
 pub mod state;
 pub mod tools;

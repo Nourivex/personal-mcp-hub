@@ -12,7 +12,7 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 
-use super::ui::{Status, Tile, field, form, secret, text};
+use super::ui::{Status, Tile, connect_first, field, form, secret, text};
 use super::{
     CONFIG_NOTICE_COOKIE, NO_VAULT, build_cookie, dashboard_session, icons, parse_form_or_json,
     server_error, unauthorized,
@@ -334,6 +334,25 @@ fn ai(view: &MaskedUserIntegrationView) -> Tile {
             "model id",
         ),
     );
+    let manual = form(
+        "/dashboard/integrations/ai",
+        &fields,
+        connected.then_some("/dashboard/integrations/ai/test"),
+        connected.then_some("/dashboard/integrations/ai/disconnect"),
+    );
+    let body = if connected {
+        manual
+    } else {
+        connect_first(
+            "ai",
+            ("Connect with OpenRouter", "Hubungkan dengan OpenRouter"),
+            (
+                "One account for many models. It starts with a free model, and you can pick another later. Free models may keep what you send.",
+                "Satu akun untuk banyak model. Awalnya memakai model gratis dan bisa diganti nanti. Penyedia model gratis bisa menyimpan data yang Anda kirim.",
+            ),
+            &manual,
+        )
+    };
     Tile {
         key: "ai",
         icon: icons::AI,
@@ -347,11 +366,6 @@ fn ai(view: &MaskedUserIntegrationView) -> Tile {
             "Prompt, teks halaman, dan gambar dari tool AI dikirim ke penyedia pilihan Anda dan ditagih ke key Anda. Ganti penyedia berarti mengisi key lagi.",
         ),
         status: Status::from_connected(connected),
-        body: form(
-            "/dashboard/integrations/ai",
-            &fields,
-            connected.then_some("/dashboard/integrations/ai/test"),
-            connected.then_some("/dashboard/integrations/ai/disconnect"),
-        ),
+        body,
     }
 }

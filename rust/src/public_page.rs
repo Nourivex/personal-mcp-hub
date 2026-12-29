@@ -1,5 +1,7 @@
+use crate::dashboard::ui::{Copy2, text};
 use crate::oauth::escape_html_attr;
-use crate::services::public_catalog::{MCP_TOOL_CATALOG, ToolAccess};
+use crate::services::public_catalog::{MCP_TOOL_CATALOG, PublicToolDoc, ToolAccess};
+use crate::shell::{self, copy_button};
 use crate::state::AppState;
 
 pub(crate) struct LocalizedToolCopy {
@@ -180,657 +182,411 @@ fn tool_copy(name: &str) -> Option<LocalizedToolCopy> {
     }
 }
 
-const SVG_COPY: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"#;
-const SVG_SUN: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>"#;
-const SVG_MOON: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>"#;
-const SVG_GLOBE: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>"#;
-const SVG_CHEVRON: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
-const SVG_ARROW: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>"#;
-const SVG_SEARCH: &str = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>"#;
-const SVG_ACTIVITY: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>"#;
-const SVG_USERS: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>"#;
-const SVG_LAYERS: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>"#;
-const SVG_SHIELD: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>"#;
+const FILTER_JS: &str = include_str!("public_page.js");
+
+/// The Private suffix of a category repeats what the access label already says.
+fn category(tool: &PublicToolDoc) -> &'static str {
+    tool.category.trim_end_matches(" (Private)")
+}
+
+fn category_id(name: &'static str) -> &'static str {
+    match name {
+        "Automation" => "Otomasi",
+        "Infrastructure" => "Infrastruktur",
+        "Knowledge" => "Pengetahuan",
+        "Research" => "Riset",
+        "Security" => "Keamanan",
+        "Storage" => "Penyimpanan",
+        "Utility" => "Utilitas",
+        "Web Extractor" => "Ekstraksi web",
+        "Memory" => "Memori",
+        "Reminders" => "Pengingat",
+        "Developer" => "Developer",
+        other => other,
+    }
+}
+
+fn params_table(tool: &PublicToolDoc) -> String {
+    if tool.params.is_empty() {
+        return text(
+            "p",
+            r#"class="muted""#,
+            ("No parameters.", "Tanpa parameter."),
+        );
+    }
+    let head: String = [
+        ("Parameter", "Parameter"),
+        ("Type", "Tipe"),
+        ("Required", "Wajib"),
+        ("Default", "Bawaan"),
+        ("Description", "Keterangan"),
+    ]
+    .into_iter()
+    .map(|copy| text("th", "", copy))
+    .collect();
+    let rows: String = tool
+        .params
+        .iter()
+        .map(|p| {
+            format!(
+                r#"<tr><td class="mono">{}</td><td class="mono">{}</td>{}<td class="mono">{}</td><td>{}</td></tr>"#,
+                escape_html_attr(p.name),
+                escape_html_attr(p.param_type),
+                text("td", "", if p.required { ("Yes", "Ya") } else { ("No", "Tidak") }),
+                escape_html_attr(p.default_value.unwrap_or("-")),
+                escape_html_attr(p.description),
+            )
+        })
+        .collect();
+    format!("<table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>")
+}
+
+fn tool_row(tool: &PublicToolDoc) -> String {
+    let copy = tool_copy(tool.name).unwrap_or(LocalizedToolCopy {
+        en_title: tool.name,
+        id_title: tool.name,
+        en_desc: tool.description,
+        id_desc: tool.description,
+    });
+    let (access, level, label): (_, _, Copy2) = match tool.access {
+        ToolAccess::Public => ("public", "public", ("Guest", "Tamu")),
+        ToolAccess::Authenticated => ("authenticated", "login", ("Login", "Login")),
+        ToolAccess::Owner => ("authenticated", "owner", ("Owner only", "Khusus Owner")),
+    };
+    let search = format!(
+        "{} {} {} {} {} {}",
+        tool.name, tool.category, copy.en_title, copy.id_title, copy.en_desc, copy.id_desc
+    )
+    .to_lowercase();
+    let both = |tag: &str, en: &str, id: &str| {
+        let (en, id) = (escape_html_attr(en), escape_html_attr(id));
+        format!(r#"<{tag} data-i18n-en="{en}" data-i18n-id="{id}">{en}</{tag}>"#)
+    };
+    format!(
+        r#"<details class="tool" data-access="{access}" data-search="{}"><summary><div>{}{}</div>{}</summary><div class="params"><span class="mono">{}</span>{}</div></details>"#,
+        escape_html_attr(&search),
+        both("b", copy.en_title, copy.id_title),
+        text("span", &format!(r#"class="lvl lvl-{level}""#), label),
+        both("p", copy.en_desc, copy.id_desc),
+        escape_html_attr(tool.name),
+        params_table(tool),
+    )
+}
+
+/// Tools grouped by category, in catalog order.
+fn tool_groups() -> String {
+    let mut groups: Vec<(&'static str, String)> = Vec::new();
+    for tool in MCP_TOOL_CATALOG {
+        let name = category(tool);
+        let row = tool_row(tool);
+        match groups.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, rows)) => rows.push_str(&row),
+            None => groups.push((name, row)),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(name, rows)| {
+            format!(
+                r#"<section class="kind">{}<div class="toolset">{rows}</div></section>"#,
+                text("h3", "", (name, category_id(name)))
+            )
+        })
+        .collect()
+}
+
+fn header(dashboard: bool) -> String {
+    let link = if dashboard {
+        text(
+            "a",
+            r#"class="btn btn-primary" href="/dashboard""#,
+            ("Open dashboard", "Buka dashboard"),
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<header class="bar"><div class="wrap">{}<div class="tools">{}{link}</div></div></header>"#,
+        shell::brand(),
+        shell::switches()
+    )
+}
+
+const FOOTER: &str = r#"<footer class="foot"><div class="wrap"><span>Muhammad Affif | <a href="https://nour.web.id">NOURIVEX</a></span><nav><a href="https://github.com/Nourivex/personal-mcp-hub">GitHub</a><a href="/privacy" data-i18n-en="Privacy" data-i18n-id="Privasi">Privacy</a><a href="/terms" data-i18n-en="Terms" data-i18n-id="Ketentuan">Terms</a></nav></div></footer>"#;
+
+fn code_card(id: &str, title: &str, place: Copy2, code: &str) -> String {
+    format!(
+        r#"<div class="box code"><header><div><h3>{title}</h3>{}</div>{}</header><pre id="{id}">{}</pre></div>"#,
+        text("small", "", place),
+        copy_button(id),
+        escape_html_attr(code)
+    )
+}
 
 pub fn render_public_home_page(
     state: &AppState,
     persistent_total: u64,
     unique_users: u64,
 ) -> String {
-    let base_url = &state.env.public_base_url;
-    let mcp_url = format!("{base_url}/mcp");
-    let mcp_oauth_url = format!("{base_url}/mcp/oauth");
-    let sse_url = format!("{base_url}/sse");
-    let total_requests = persistent_total.max(state.usage.summary().total_requests);
-
-    let gemini_cli_config = serde_json::to_string_pretty(&serde_json::json!({
-        "mcpServers": {
-            "personal-mcp-hub": { "httpUrl": mcp_url }
-        }
-    }))
-    .unwrap_or_default();
-    let claude_code_cmd = format!("claude mcp add --transport http personal-mcp-hub {mcp_url}");
-    let cursor_config = serde_json::to_string_pretty(&serde_json::json!({
-        "mcpServers": {
-            "personal-mcp-hub": { "url": mcp_url }
-        }
-    }))
-    .unwrap_or_default();
-
-    let mut tools_html = String::new();
-    for tool in MCP_TOOL_CATALOG {
-        let copy = tool_copy(tool.name).unwrap_or(LocalizedToolCopy {
-            en_title: tool.name,
-            id_title: tool.name,
-            en_desc: tool.description,
-            id_desc: tool.description,
-        });
-
-        let access_key = match tool.access {
-            ToolAccess::Public => "public",
-            ToolAccess::Authenticated | ToolAccess::Owner => "authenticated",
-        };
-        let badge = match tool.access {
-            ToolAccess::Public => {
-                r#"<span class="badge badge-ok" data-i18n-en="Guest" data-i18n-id="Tamu">Guest</span>"#
-            }
-            ToolAccess::Authenticated => {
-                r#"<span class="badge badge-auth" data-i18n-en="Login" data-i18n-id="Login">Login</span>"#
-            }
-            ToolAccess::Owner => {
-                r#"<span class="badge badge-auth" data-i18n-en="Owner only" data-i18n-id="Khusus Owner">Owner only</span>"#
-            }
-        };
-
-        let params_html = if tool.params.is_empty() {
-            r#"<p class="muted" style="margin:8px 0 0;font-size:12.5px;" data-i18n-en="No parameters required." data-i18n-id="Tool ini tidak memerlukan parameter tambahan.">No parameters required.</p>"#.to_string()
-        } else {
-            let mut rows = String::new();
-            for p in tool.params {
-                rows.push_str(&format!(
-                    r#"<tr>
-                    <td class="mono" style="font-weight:600;">{}</td>
-                    <td class="mono accent">{}</td>
-                    <td>{}</td>
-                    <td class="mono muted">{}</td>
-                    <td class="muted">{}</td>
-                  </tr>"#,
-                    escape_html_attr(p.name),
-                    escape_html_attr(p.param_type),
-                    if p.required { "Yes" } else { "No" },
-                    escape_html_attr(p.default_value.unwrap_or("-")),
-                    escape_html_attr(p.description),
-                ));
-            }
-            format!(
-                r#"<div class="table-wrap"><table class="param-table">
-            <thead><tr><th>Parameter</th><th>Type</th><th>Req</th><th>Default</th><th>Description</th></tr></thead>
-            <tbody>{rows}</tbody>
-          </table></div>"#
-            )
-        };
-
-        let search_blob = format!(
-            "{} {} {} {} {}",
-            tool.name, tool.category, copy.en_title, copy.id_title, copy.en_desc
-        )
-        .to_lowercase();
-
-        tools_html.push_str(&format!(
-            r#"<div class="tool-card" data-access="{access_key}" data-search="{search_attr}">
-      <div class="tool-head">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <strong style="font-size:14.5px;letter-spacing:-0.01em;" data-i18n-en="{en_t}" data-i18n-id="{id_t}">{en_t}</strong>
-          {badge}
-        </div>
-        <span class="pill">{cat}</span>
-      </div>
-      <p class="tool-desc" data-i18n-en="{en_d}" data-i18n-id="{id_d}">{en_d}</p>
-      <details class="tech-details">
-        <summary>{SVG_CHEVRON} <span data-i18n-en="Schema &amp; Parameters" data-i18n-id="Skema &amp; Parameter">Schema &amp; Parameters</span> <code class="tool-fn">{tname}</code></summary>
-        {params_html}
-      </details>
-    </div>"#,
-            search_attr = escape_html_attr(&search_blob),
-            en_t = escape_html_attr(copy.en_title),
-            id_t = escape_html_attr(copy.id_title),
-            en_d = escape_html_attr(copy.en_desc),
-            id_d = escape_html_attr(copy.id_desc),
-            cat = escape_html_attr(tool.category),
-            tname = escape_html_attr(tool.name),
-        ));
-    }
-
+    let mcp_url = format!("{}/mcp", state.env.public_base_url);
+    let total = persistent_total.max(state.usage.summary().total_requests);
+    let tool_count = MCP_TOOL_CATALOG.len();
+    let guest_count = MCP_TOOL_CATALOG
+        .iter()
+        .filter(|t| t.access == ToolAccess::Public)
+        .count();
+    let login_count = MCP_TOOL_CATALOG
+        .iter()
+        .filter(|t| t.access != ToolAccess::Owner)
+        .count();
     let window_secs = (state.env.mcp_rate_limit_window_ms as f64 / 1000.0).round() as u64;
+    let config = |key: &str| {
+        serde_json::to_string_pretty(&serde_json::json!({
+            "mcpServers": { "personal-mcp-hub": { key: mcp_url } }
+        }))
+        .unwrap_or_default()
+    };
 
-    format!(
-        r##"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Personal MCP Hub — Public AI Tools &amp; Automation Gateway</title>
-  <link rel="icon" href="/favicon.ico" />
-  <link rel="apple-touch-icon" href="/icon.png" />
-  <script>
-    (function () {{
-      var savedTheme = localStorage.getItem('mcp-theme');
-      var preferDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-      document.documentElement.setAttribute('data-theme', savedTheme || (preferDark ? 'dark' : 'light'));
-      var savedLang = localStorage.getItem('mcp-lang') || 'en';
-      document.documentElement.setAttribute('data-lang', savedLang);
-      document.documentElement.lang = savedLang;
-    }})();
-  </script>
-  <style>
-    :root {{
-      --bg: #F6F8FC;
-      --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56, 189, 248, 0.14), transparent);
-      --surface: rgba(255, 255, 255, 0.88);
-      --surface-solid: #FFFFFF;
-      --surface-2: #F1F5F9;
-      --border: rgba(15, 23, 42, 0.09);
-      --border-strong: rgba(15, 23, 42, 0.16);
-      --text: #0F172A;
-      --muted: #475569;
-      --dim: #64748B;
-      --accent: #0284C7;
-      --accent-2: #4F46E5;
-      --primary-bg: #0F172A;
-      --primary-text: #FFFFFF;
-      --ok-bg: rgba(16, 185, 129, 0.1);
-      --ok-text: #059669;
-      --ok-border: rgba(16, 185, 129, 0.28);
-      --warn-bg: rgba(245, 158, 11, 0.1);
-      --warn-text: #D97706;
-      --warn-border: rgba(245, 158, 11, 0.28);
-      --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.04);
-      --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    }}
-    html[data-theme="dark"] {{
-      --bg: #07090E;
-      --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56, 189, 248, 0.16), transparent);
-      --surface: rgba(17, 20, 28, 0.82);
-      --surface-solid: #11141C;
-      --surface-2: #181C27;
-      --border: rgba(255, 255, 255, 0.09);
-      --border-strong: rgba(255, 255, 255, 0.16);
-      --text: #F8FAFC;
-      --muted: #94A3B8;
-      --dim: #64748B;
-      --accent: #38BDF8;
-      --accent-2: #818CF8;
-      --primary-bg: #F8FAFC;
-      --primary-text: #09090B;
-      --ok-bg: rgba(16, 185, 129, 0.12);
-      --ok-text: #34D399;
-      --ok-border: rgba(16, 185, 129, 0.3);
-      --warn-bg: rgba(245, 158, 11, 0.12);
-      --warn-text: #FBBF24;
-      --warn-border: rgba(245, 158, 11, 0.3);
-      --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.35);
-    }}
-    * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0;
-      background-color: var(--bg);
-      background-image: var(--bg-glow);
-      background-attachment: fixed;
-      color: var(--text);
-      font-family: var(--sans);
-      font-size: 14px;
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
-    }}
-    .container {{ max-width: 1120px; margin: 0 auto; padding: 16px 20px 72px; }}
-    .topbar {{
-      position: sticky; top: 12px; z-index: 20;
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 10px 16px;
-      background: var(--surface);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      box-shadow: var(--shadow);
-      margin-bottom: 24px;
-    }}
-    .brand {{ display: flex; align-items: center; gap: 11px; }}
-    .brand-icon {{ width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--border); }}
-    .btn {{
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 7px 12px; border-radius: 9px;
-      border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
-      font-size: 12.5px; font-weight: 500; text-decoration: none; cursor: pointer;
-      transition: transform .12s ease, border-color .15s ease, opacity .15s ease;
-    }}
-    .btn:hover {{ border-color: var(--border-strong); transform: translateY(-1px); }}
-    .btn-primary {{
-      background: linear-gradient(135deg, var(--accent), var(--accent-2));
-      color: #FFFFFF; border-color: transparent; font-weight: 600;
-    }}
-    .btn-dark {{ background: var(--primary-bg); color: var(--primary-text); border-color: transparent; font-weight: 600; }}
-    .hero {{
-      position: relative; overflow: hidden;
-      background: var(--surface); border: 1px solid var(--border); border-radius: 20px;
-      padding: 36px 32px; margin-bottom: 24px; box-shadow: var(--shadow);
-    }}
-    .hero-eyebrow {{
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 4px 11px; border-radius: 999px;
-      background: var(--surface-2); border: 1px solid var(--border);
-      font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 14px;
-    }}
-    .dot-live {{
-      width: 7px; height: 7px; border-radius: 999px; background: #10B981;
-      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
-    }}
-    .hero h1 {{
-      margin: 0 0 12px; font-size: clamp(24px, 3.6vw, 34px);
-      line-height: 1.18; letter-spacing: -0.03em; font-weight: 800;
-    }}
-    .grad-text {{
-      background: linear-gradient(135deg, var(--accent), var(--accent-2));
-      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-    }}
-    .hero p {{ margin: 0 0 22px; color: var(--muted); font-size: 15px; max-width: 740px; }}
-    .endpoint-switch {{ display: inline-flex; gap: 4px; padding: 3px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--border); margin-bottom: 10px; }}
-    .ep-btn {{
-      padding: 5px 11px; border: none; border-radius: 7px; background: transparent;
-      color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
-    }}
-    .ep-btn.active {{ background: var(--surface-solid); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }}
-    .url-bar {{
-      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
-      padding: 8px 10px; border-radius: 13px;
-      background: var(--surface-2); border: 1px solid var(--border);
-    }}
-    .url-input {{
-      flex: 1; min-width: 220px; border: none; background: transparent;
-      color: var(--accent); font-family: var(--mono); font-size: 13.5px; font-weight: 600; outline: none; padding: 4px 6px;
-    }}
-    .meta-row {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 20px; }}
-    .stat-card {{
-      position: relative; overflow: hidden;
-      display: flex; align-items: center; gap: 12px;
-      padding: 14px 16px; border-radius: 14px;
-      background: var(--surface-solid); border: 1px solid var(--border);
-      transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
-    }}
-    .stat-card:hover {{ transform: translateY(-2px); border-color: var(--border-strong); box-shadow: var(--shadow); }}
-    .stat-icon {{
-      width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0;
-      display: flex; align-items: center; justify-content: center;
-    }}
-    .stat-icon.sky {{ background: rgba(2, 132, 199, 0.12); color: var(--accent); }}
-    .stat-icon.emerald {{ background: rgba(16, 185, 129, 0.12); color: var(--ok-text); }}
-    .stat-icon.indigo {{ background: rgba(79, 70, 229, 0.12); color: var(--accent-2); }}
-    .stat-icon.amber {{ background: rgba(245, 158, 11, 0.12); color: var(--warn-text); }}
-    .stat-val {{ font-size: 18px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; }}
-    .stat-lbl {{ font-size: 11.5px; font-weight: 600; color: var(--muted); }}
-    .stat-sub {{ font-size: 11px; color: var(--dim); margin-top: 1px; }}
-    .card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 22px; box-shadow: var(--shadow); }}
-    .card h2 {{ margin: 0 0 14px; font-size: 17px; letter-spacing: -0.015em; }}
-    .tabs {{ display: inline-flex; gap: 4px; padding: 4px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); margin-bottom: 16px; }}
-    .tab-btn {{ padding: 7px 14px; border-radius: 7px; border: none; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer; }}
-    .tab-btn.active {{ background: var(--surface-solid); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.08); }}
-    .tab-panel {{ display: none; }}
-    .tab-panel.active {{ display: block; }}
-    .steps {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }}
-    .step {{ padding: 16px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); }}
-    .step-num {{
-      display: inline-flex; width: 24px; height: 24px; align-items: center; justify-content: center;
-      border-radius: 7px; background: linear-gradient(135deg, var(--accent), var(--accent-2));
-      color: #FFFFFF; font-size: 12px; font-weight: 700; margin-bottom: 10px;
-    }}
-    .dev-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }}
-    .dev-card {{ background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; min-width: 0; }}
-    .code-box {{
-      margin: 8px 0 0; padding: 12px; border-radius: 9px;
-      border: 1px solid var(--border); background: var(--surface-solid);
-      font-family: var(--mono); font-size: 11.8px; line-height: 1.5;
-      overflow-x: auto; white-space: pre-wrap; word-break: break-word;
-    }}
-    .mono {{ font-family: var(--mono); }}
-    .muted {{ color: var(--muted); }}
-    .accent {{ color: var(--accent); }}
-    .pill {{
-      display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
-      border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2);
-      font-size: 11.5px; color: var(--muted); font-weight: 500;
-    }}
-    .badge {{ display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid transparent; }}
-    .badge-ok {{ color: var(--ok-text); background: var(--ok-bg); border-color: var(--ok-border); }}
-    .badge-auth {{ color: var(--warn-text); background: var(--warn-bg); border-color: var(--warn-border); }}
-    .tools-toolbar {{
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-      margin: 26px 0 14px;
-    }}
-    .filter-group {{ display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }}
-    .filter-btn {{
-      padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border);
-      background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
-    }}
-    .filter-btn.active {{ background: var(--primary-bg); color: var(--primary-text); border-color: transparent; }}
-    .search-wrap {{
-      display: flex; align-items: center; gap: 7px; padding: 6px 12px;
-      border-radius: 999px; border: 1px solid var(--border); background: var(--surface);
-      min-width: 210px;
-    }}
-    .search-wrap input {{ border: none; background: transparent; color: var(--text); font-size: 12.5px; outline: none; width: 100%; }}
-    .tools-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }}
-    .tool-card {{
-      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
-      padding: 16px 18px; box-shadow: var(--shadow); transition: border-color .15s ease;
-    }}
-    .tool-card:hover {{ border-color: var(--border-strong); }}
-    .tool-head {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }}
-    .tool-desc {{ margin: 8px 0 12px; color: var(--muted); font-size: 13px; }}
-    .tool-fn {{ font-family: var(--mono); font-size: 11.5px; padding: 2px 6px; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); }}
-    .tech-details {{ border-top: 1px solid var(--border); padding-top: 10px; }}
-    .tech-details summary {{ cursor: pointer; font-size: 12px; font-weight: 600; color: var(--accent); user-select: none; display: inline-flex; align-items: center; gap: 6px; list-style: none; }}
-    .table-wrap {{ overflow-x: auto; margin-top: 10px; }}
-    .param-table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
-    .param-table th {{ text-align: left; font-size: 10.5px; color: var(--dim); padding: 6px 8px; border-bottom: 1px solid var(--border); text-transform: uppercase; letter-spacing: 0.04em; }}
-    .param-table td {{ padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }}
-    .param-table tr:last-child td {{ border-bottom: none; }}
-    @media (max-width: 640px) {{
-      .hero {{ padding: 24px 18px; }}
-      .tools-grid {{ grid-template-columns: 1fr; }}
-    }}
-  </style>
-</head>
-<body>
-  <div class="container">
-    <header class="topbar">
-      <div class="brand">
-        <img src="/icon.png" alt="Personal MCP Hub" class="brand-icon" />
-        <div>
-          <div style="font-size:14.5px;font-weight:700;letter-spacing:-0.01em;">Personal MCP Hub</div>
-          <div style="font-size:11.5px;color:var(--muted);" data-i18n-en="Rust MCP Gateway • Free &amp; Private" data-i18n-id="Gerbang MCP Rust • Publik &amp; Privat">Rust MCP Gateway • Free &amp; Private</div>
-        </div>
-      </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span class="badge badge-ok"><span class="dot-live" style="margin-right:6px;"></span>Online &bull; {total_requests} req</span>
-        <button id="lang-toggle" type="button" class="btn" onclick="toggleLang()">{SVG_GLOBE} <span id="lang-label">EN</span></button>
-        <button id="theme-toggle" type="button" class="btn" onclick="toggleTheme()"></button>
-        <a href="/dashboard" class="btn btn-primary"><span data-i18n-en="Dashboard" data-i18n-id="Dashboard">Dashboard</span> {SVG_ARROW}</a>
-      </div>
-    </header>
+    let endpoint = |panel: &str, id: &str, url: &str, hint: Copy2, hidden: &str| {
+        format!(
+            r#"<div id="{panel}"{hidden}><div class="copy-row"><input id="{id}" class="input" type="text" readonly value="{}" aria-label="URL" />{}</div>{}</div>"#,
+            escape_html_attr(url),
+            copy_button(id),
+            text("p", r#"class="hint""#, hint),
+        )
+    };
+    let asks: String = [
+        (
+            (
+                "Is this DOI real, and who wrote it?",
+                "DOI ini benar ada? Siapa penulisnya?",
+            ),
+            "verify_doi",
+        ),
+        (
+            (
+                "Find recent papers about soil moisture sensors.",
+                "Carikan paper terbaru tentang sensor kelembapan tanah.",
+            ),
+            "search_papers",
+        ),
+        (
+            (
+                "Turn this article into clean Markdown.",
+                "Ubah artikel ini jadi Markdown yang bersih.",
+            ),
+            "fetch_clean_web",
+        ),
+        (
+            (
+                "What is wrong with the SEO of my page?",
+                "Apa yang kurang dari SEO halamanku?",
+            ),
+            "audit_seo_page",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (ask, tool))| {
+        format!(
+            r#"<li class="rise" style="--i:{}">{}<span class="mono">{tool}</span></li>"#,
+            i + 2,
+            text("b", "", ask)
+        )
+    })
+    .collect();
 
-    <section class="hero">
-      <div class="hero-eyebrow"><span class="dot-live"></span> <span data-i18n-en="Model Context Protocol • Stateless Rust Engine" data-i18n-id="Model Context Protocol • Engine Rust Stateless">Model Context Protocol • Stateless Rust Engine</span></div>
-      <h1><span data-i18n-en="Connect Your AI to" data-i18n-id="Hubungkan AI Anda ke">Connect Your AI to</span> <span class="grad-text" data-i18n-en="Research, Web &amp; Automation" data-i18n-id="Riset, Web &amp; Otomasi">Research, Web &amp; Automation</span></h1>
-      <p data-i18n-en="A fast, zero-friction MCP gateway for Gemini, Claude, ChatGPT, and Cursor. Fetch curated tech feeds, extract clean Markdown from the web, inspect SSL/headers, or unlock private Telegram, n8n, and cloud blueprint tools via OAuth." data-i18n-id="Gerbang MCP cepat tanpa login untuk Gemini, Claude, ChatGPT, dan Cursor. Ambil berita teknologi, ekstrak artikel web ke Markdown bersih, cek SSL/header, atau buka alat Telegram, n8n, dan cloud blueprint privat via OAuth.">
-        A fast, zero-friction MCP gateway for Gemini, Claude, ChatGPT, and Cursor. Fetch curated tech feeds, extract clean Markdown from the web, inspect SSL/headers, or unlock private Telegram, n8n, and cloud blueprint tools via OAuth.
-      </p>
-
-      <div>
-        <div class="endpoint-switch">
-          <button id="ep-public" type="button" class="ep-btn active" onclick="setEndpoint('public')" data-i18n-en="Public MCP (Zero-Auth)" data-i18n-id="MCP Publik (Tanpa Login)">Public MCP (Zero-Auth)</button>
-          <button id="ep-oauth" type="button" class="ep-btn" onclick="setEndpoint('oauth')" data-i18n-en="OAuth MCP (Web AI)" data-i18n-id="MCP OAuth (Web AI)">OAuth MCP (Web AI)</button>
-        </div>
-        <div class="url-bar">
-          <input id="hero-mcp-url" class="url-input" type="text" readonly value="{mcp_url_attr}" />
-          <button id="hero-copy-btn" type="button" class="btn btn-dark" onclick="copyValue('hero-mcp-url', this)">{SVG_COPY} <span data-i18n-en="Copy URL" data-i18n-id="Salin URL">Copy URL</span></button>
-        </div>
-      </div>
-
-      <div class="meta-row">
-        <div class="stat-card">
-          <div class="stat-icon sky">{SVG_ACTIVITY}</div>
-          <div>
-            <div class="stat-val">{total_requests}</div>
-            <div class="stat-lbl" data-i18n-en="Total Requests" data-i18n-id="Total Request">Total Requests</div>
-            <div class="stat-sub" data-i18n-en="Persistent counter" data-i18n-id="Tersimpan permanen">Persistent counter</div>
-          </div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-icon emerald">{SVG_USERS}</div>
-          <div>
-            <div class="stat-val">{unique_users}</div>
-            <div class="stat-lbl" data-i18n-en="Unique Users" data-i18n-id="Pengguna Unik">Unique Users</div>
-            <div class="stat-sub" data-i18n-en="Active AI clients" data-i18n-id="Klien AI aktif">Active AI clients</div>
-          </div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-icon indigo">{SVG_LAYERS}</div>
-          <div>
-            <div class="stat-val">{tool_count} Tools</div>
-            <div class="stat-lbl" data-i18n-en="Built-in Capabilities" data-i18n-id="Fitur Siap Pakai">Built-in Capabilities</div>
-            <div class="stat-sub" data-i18n-en="Public &amp; OAuth Vault" data-i18n-id="Publik &amp; OAuth Vault">Public &amp; OAuth Vault</div>
-          </div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-icon amber">{SVG_SHIELD}</div>
-          <div>
-            <div class="stat-val">{rl_max} / {window_secs}s</div>
-            <div class="stat-lbl" data-i18n-en="Rate Limit &amp; Vault" data-i18n-id="Batas Aman &amp; Vault">Rate Limit &amp; Vault</div>
-            <div class="stat-sub">AES-256-GCM Encrypted</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="card">
-      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;">
-        <h2 style="margin:0;" data-i18n-en="Quick Setup" data-i18n-id="Cara Pakai Cepat">Quick Setup</h2>
-        <div class="tabs" style="margin:0;">
-          <button id="btn-tab-user" type="button" class="tab-btn active" onclick="switchTab('user')" data-i18n-en="Web AI / Connectors" data-i18n-id="Web AI / Connectors">Web AI / Connectors</button>
-          <button id="btn-tab-dev" type="button" class="tab-btn" onclick="switchTab('dev')" data-i18n-en="CLI &amp; IDE Config" data-i18n-id="Konfigurasi CLI &amp; IDE">CLI &amp; IDE Config</button>
-        </div>
-      </div>
-
-      <div id="panel-user" class="tab-panel active">
-        <div class="steps">
-          <div class="step">
-            <div class="step-num">1</div>
-            <strong style="display:block;margin-bottom:4px;" data-i18n-en="Copy MCP Endpoint" data-i18n-id="Salin Endpoint MCP">Copy MCP Endpoint</strong>
-            <span class="muted" style="font-size:13px;" data-i18n-en="Use Public MCP for instant access, or OAuth MCP for your private tools." data-i18n-id="Gunakan MCP Publik untuk akses instan, atau MCP OAuth untuk alat pribadi Anda.">Use Public MCP for instant access, or OAuth MCP for your private tools.</span>
-          </div>
-          <div class="step">
-            <div class="step-num">2</div>
-            <strong style="display:block;margin-bottom:4px;" data-i18n-en="Add to Gemini / Claude" data-i18n-id="Tempel di Gemini / Claude">Add to Gemini / Claude</strong>
-            <span class="muted" style="font-size:13px;" data-i18n-en="Paste the URL into Connected Apps or Connectors. OAuth handles login automatically." data-i18n-id="Tempelkan URL di menu Connected Apps atau Connectors. OAuth akan memandu login otomatis.">Paste the URL into Connected Apps or Connectors. OAuth handles login automatically.</span>
-          </div>
-          <div class="step">
-            <div class="step-num">3</div>
-            <strong style="display:block;margin-bottom:4px;" data-i18n-en="Configure Vault (Optional)" data-i18n-id="Atur Vault (Opsional)">Configure Vault (Optional)</strong>
-            <span class="muted" style="font-size:13px;" data-i18n-en="Sign in to Dashboard to save encrypted Telegram, n8n, and monitored URLs." data-i18n-id="Masuk ke Dashboard untuk menyimpan kredensial Telegram, n8n, dan URL pantauan secara terenkripsi.">Sign in to Dashboard to save encrypted Telegram, n8n, and monitored URLs.</span>
-          </div>
-        </div>
-      </div>
-
-      <div id="panel-dev" class="tab-panel">
-        <div style="margin-bottom:12px;font-size:12.5px;color:var(--muted);">
-          Streamable HTTP: <span class="mono accent">{mcp_url_attr}</span> &bull; Legacy SSE: <span class="mono accent">{sse_url_attr}</span>
-        </div>
-        <div class="dev-grid">
-          <div class="dev-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong>Gemini CLI</strong>
-              <button type="button" class="btn" style="padding:4px 9px;font-size:11.5px;" onclick="copyPre('cfg-gemini', this)">{SVG_COPY} Copy</button>
-            </div>
-            <div class="muted" style="font-size:11.5px;margin-top:2px;"><span class="mono">~/.gemini/settings.json</span></div>
-            <pre id="cfg-gemini" class="code-box">{gemini_cfg}</pre>
-          </div>
-          <div class="dev-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong>Claude Code</strong>
-              <button type="button" class="btn" style="padding:4px 9px;font-size:11.5px;" onclick="copyPre('cfg-claude', this)">{SVG_COPY} Copy</button>
-            </div>
-            <div class="muted" style="font-size:11.5px;margin-top:2px;">Terminal command</div>
-            <pre id="cfg-claude" class="code-box">{claude_cmd}</pre>
-          </div>
-          <div class="dev-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong>Cursor</strong>
-              <button type="button" class="btn" style="padding:4px 9px;font-size:11.5px;" onclick="copyPre('cfg-cursor', this)">{SVG_COPY} Copy</button>
-            </div>
-            <div class="muted" style="font-size:11.5px;margin-top:2px;"><span class="mono">.cursor/mcp.json</span></div>
-            <pre id="cfg-cursor" class="code-box">{cursor_cfg}</pre>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="card" style="margin-top:18px;">
-      <h2 data-i18n-en="Guest or Login" data-i18n-id="Tamu atau Login">Guest or Login</h2>
-      <div class="steps">
-        <div class="step">
-          <span class="badge badge-ok" data-i18n-en="Guest" data-i18n-id="Tamu">Guest</span>
-          <strong style="display:block;margin:8px 0 4px;">{guest_count} Tools</strong>
-          <span class="muted" style="font-size:13px;" data-i18n-en="No account needed. Public research, web and utility tools. Limited per IP address." data-i18n-id="Tanpa akun. Tool publik untuk riset, web, dan utilitas. Batas per alamat IP.">No account needed. Public research, web and utility tools. Limited per IP address.</span>
-        </div>
-        <div class="step">
-          <span class="badge badge-auth" data-i18n-en="Login" data-i18n-id="Login">Login</span>
-          <strong style="display:block;margin:8px 0 4px;" data-i18n-en="Guest tools plus your own data" data-i18n-id="Tool tamu ditambah data Anda">Guest tools plus your own data</strong>
-          <span class="muted" style="font-size:13px;" data-i18n-en="Private blueprints and news history. Telegram and n8n tools appear after you connect your own in the Dashboard. Limited per account." data-i18n-id="Blueprint dan riwayat berita pribadi. Tool Telegram dan n8n muncul setelah milik Anda dihubungkan di Dashboard. Batas per akun.">Private blueprints and news history. Telegram and n8n tools appear after you connect your own in the Dashboard. Limited per account.</span>
-        </div>
-      </div>
-    </section>
-
-    <section>
-      <div class="tools-toolbar">
-        <div>
-          <h2 style="margin:0;font-size:18px;letter-spacing:-0.015em;" data-i18n-en="Available Tools" data-i18n-id="Daftar Tools MCP">Available Tools</h2>
-        </div>
-        <div class="filter-group">
-          <button type="button" class="filter-btn active" onclick="filterTools('all', this)" data-i18n-en="All ({tool_count})" data-i18n-id="Semua ({tool_count})">All ({tool_count})</button>
-          <button type="button" class="filter-btn" onclick="filterTools('public', this)" data-i18n-en="Guest" data-i18n-id="Tamu">Guest</button>
-          <button type="button" class="filter-btn" onclick="filterTools('authenticated', this)" data-i18n-en="Login" data-i18n-id="Login">Login</button>
-          <div class="search-wrap">
-            {SVG_SEARCH}
-            <input id="tool-search" type="search" placeholder="Filter tools..." oninput="applyToolFilters()" />
-          </div>
-        </div>
-      </div>
-      <div id="tools-grid" class="tools-grid">
-        {tools_html}
-      </div>
-    </section>
-
-    <footer style="margin-top:40px;padding-top:18px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;font-size:12.5px;color:var(--muted);">
-      <div>
-        Built by <strong style="color:var(--text);">Muhammad Affif | NOURIVEX</strong> &bull;
-        <a href="https://nour.web.id" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none;">nour.web.id</a>
-      </div>
-      <div style="display:flex;gap:14px;">
-        <a href="https://github.com/Nourivex/personal-mcp-hub" target="_blank" rel="noopener noreferrer" style="color:var(--muted);text-decoration:none;">GitHub</a>
-        <a href="/privacy" style="color:var(--muted);text-decoration:none;">Privacy</a>
-        <a href="/terms" style="color:var(--muted);text-decoration:none;">Terms</a>
-      </div>
-    </footer>
-  </div>
-
-  <script>
-    var SUN_SVG = '{SVG_SUN}';
-    var MOON_SVG = '{SVG_MOON}';
-    var PUBLIC_MCP_URL = '{mcp_url_js}';
-    var OAUTH_MCP_URL = '{mcp_oauth_url_js}';
-    var activeAccessFilter = 'all';
-
-    function setEndpoint(mode) {{
-      document.getElementById('ep-public').classList.toggle('active', mode === 'public');
-      document.getElementById('ep-oauth').classList.toggle('active', mode === 'oauth');
-      document.getElementById('hero-mcp-url').value = mode === 'oauth' ? OAUTH_MCP_URL : PUBLIC_MCP_URL;
-    }}
-    function updateThemeBtn() {{
-      var cur = document.documentElement.getAttribute('data-theme') || 'light';
-      document.getElementById('theme-toggle').innerHTML = cur === 'dark' ? (SUN_SVG + ' Light') : (MOON_SVG + ' Dark');
-    }}
-    function toggleTheme() {{
-      var cur = document.documentElement.getAttribute('data-theme') || 'light';
-      var next = cur === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
-      localStorage.setItem('mcp-theme', next);
-      updateThemeBtn();
-    }}
-    function applyLang(lang) {{
-      document.documentElement.setAttribute('data-lang', lang);
-      document.documentElement.lang = lang;
-      document.getElementById('lang-label').textContent = lang.toUpperCase();
-      var nodes = document.querySelectorAll('[data-i18n-en]');
-      for (var i = 0; i < nodes.length; i++) {{
-        var el = nodes[i];
-        var val = el.getAttribute('data-i18n-' + lang);
-        if (val !== null) el.textContent = val;
-      }}
-    }}
-    function toggleLang() {{
-      var cur = document.documentElement.getAttribute('data-lang') || 'en';
-      var next = cur === 'en' ? 'id' : 'en';
-      localStorage.setItem('mcp-lang', next);
-      applyLang(next);
-    }}
-    function switchTab(tab) {{
-      document.getElementById('btn-tab-user').classList.toggle('active', tab === 'user');
-      document.getElementById('btn-tab-dev').classList.toggle('active', tab === 'dev');
-      document.getElementById('panel-user').classList.toggle('active', tab === 'user');
-      document.getElementById('panel-dev').classList.toggle('active', tab === 'dev');
-    }}
-    function filterTools(access, btn) {{
-      activeAccessFilter = access;
-      var btns = document.querySelectorAll('.filter-btn');
-      for (var i = 0; i < btns.length; i++) btns[i].classList.remove('active');
-      if (btn) btn.classList.add('active');
-      applyToolFilters();
-    }}
-    function applyToolFilters() {{
-      var q = (document.getElementById('tool-search').value || '').trim().toLowerCase();
-      var cards = document.querySelectorAll('#tools-grid .tool-card');
-      for (var i = 0; i < cards.length; i++) {{
-        var c = cards[i];
-        var matchAccess = activeAccessFilter === 'all' || c.getAttribute('data-access') === activeAccessFilter;
-        var matchSearch = !q || (c.getAttribute('data-search') || '').indexOf(q) !== -1;
-        c.style.display = (matchAccess && matchSearch) ? '' : 'none';
-      }}
-    }}
-    function copyValue(id, btn) {{
-      var el = document.getElementById(id);
-      if (navigator.clipboard) navigator.clipboard.writeText(el.value);
-      var old = btn.innerHTML;
-      btn.textContent = (document.documentElement.getAttribute('data-lang') === 'id') ? 'Tersalin!' : 'Copied!';
-      setTimeout(function () {{ btn.innerHTML = old; }}, 1400);
-    }}
-    function copyPre(id, btn) {{
-      var el = document.getElementById(id);
-      if (navigator.clipboard) navigator.clipboard.writeText(el.textContent);
-      var old = btn.innerHTML;
-      btn.textContent = (document.documentElement.getAttribute('data-lang') === 'id') ? 'Tersalin!' : 'Copied!';
-      setTimeout(function () {{ btn.innerHTML = old; }}, 1400);
-    }}
-    updateThemeBtn();
-    applyLang(document.documentElement.getAttribute('data-lang') || 'en');
-  </script>
-</body>
-</html>"##,
-        total_requests = total_requests,
-        unique_users = unique_users,
-        mcp_url_attr = escape_html_attr(&mcp_url),
-        sse_url_attr = escape_html_attr(&sse_url),
-        mcp_url_js = escape_html_attr(&mcp_url),
-        mcp_oauth_url_js = escape_html_attr(&mcp_oauth_url),
-        rl_max = state.env.mcp_rate_limit_max,
-        gemini_cfg = escape_html_attr(&gemini_cli_config),
-        claude_cmd = escape_html_attr(&claude_code_cmd),
-        cursor_cfg = escape_html_attr(&cursor_config),
-        tool_count = MCP_TOOL_CATALOG.len(),
-        guest_count = MCP_TOOL_CATALOG
-            .iter()
-            .filter(|t| t.access == ToolAccess::Public)
-            .count(),
+    let stat = |value: String, label: Copy2, note: Copy2| {
+        format!(
+            "<div><b>{value}</b>{}{}</div>",
+            text("span", "", label),
+            text("small", "", note)
+        )
+    };
+    let stats = stat(
+        total.to_string(),
+        ("Total Requests", "Total permintaan"),
+        ("all time", "sepanjang waktu"),
+    ) + &stat(
+        unique_users.to_string(),
+        ("Unique Users", "Pengguna unik"),
+        ("all time", "sepanjang waktu"),
+    ) + &stat(
+        tool_count.to_string(),
+        ("Tools", "Tool"),
+        ("guest and login", "tamu dan login"),
+    ) + &stat(
+        state.env.mcp_rate_limit_max.to_string(),
+        ("Requests per window", "Batas permintaan"),
+        ("per guest or account", "per tamu atau akun"),
     )
+    .replace(
+        "Requests per window",
+        &format!("Requests per {window_secs}s"),
+    )
+    .replace(
+        "Batas permintaan",
+        &format!("Permintaan per {window_secs} detik"),
+    );
+
+    let steps: String = [
+        (
+            ("Copy the address", "Salin alamatnya"),
+            (
+                "Take the login address above if you want your own tools as well.",
+                "Pilih alamat login di atas jika ingin memakai tool pribadi juga.",
+            ),
+        ),
+        (
+            ("Add a connector", "Tambahkan konektor"),
+            (
+                "In Claude, ChatGPT or Gemini, open the connector settings and paste it.",
+                "Di Claude, ChatGPT, atau Gemini, buka pengaturan konektor lalu tempel.",
+            ),
+        ),
+        (
+            ("Connect your services", "Hubungkan layanan Anda"),
+            (
+                "Optional. Add Zotero, GitHub, n8n and others in the dashboard.",
+                "Opsional. Tambahkan Zotero, GitHub, n8n, dan lainnya di dashboard.",
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(title, body)| {
+        format!(
+            "<li>{}{}</li>",
+            text("b", "", title),
+            text("span", "", body)
+        )
+    })
+    .collect();
+
+    let access_panel = |title: Copy2, count: String, body: Copy2| {
+        format!(
+            r#"<div class="box panel">{}<p><b>{count}</b></p>{}</div>"#,
+            text("h3", "", title),
+            text("p", "", body)
+        )
+    };
+    let filters: String = [
+        ("all", ("All", "Semua"), true),
+        ("public", ("Guest", "Tamu"), false),
+        ("authenticated", ("Login", "Login"), false),
+    ]
+    .into_iter()
+    .map(|(key, copy, on)| {
+        text(
+            "button",
+            &format!(r#"type="button" data-access-filter="{key}" aria-pressed="{on}""#),
+            copy,
+        )
+    })
+    .collect();
+
+    let body = format!(
+        r#"{header}<main><div class="wrap home">
+<section class="hero"><div>{title}{lead}{switch}{guest_url}{login_url}</div><ul class="box asks rise" style="--i:1">{asks}</ul></section>
+<div class="box stats">{stats}</div>
+<section class="block"><div class="head">{setup_title}{setup_switch}</div>
+<div id="setup-web"><ol class="box steps">{steps}</ol></div>
+<div id="setup-cli" class="three" hidden>{claude}{gemini}{cursor}</div></section>
+<section class="block">{access_title}<div class="two">{guest_panel}{login_panel}</div></section>
+<section class="block" id="tools"><div class="head">{tools_title}<div class="find"><input id="tool-search" class="input" type="search" aria-label="Cari tool / Search tools" placeholder="telegram, doi, ssl" /><div class="seg" role="group">{filters}</div></div></div>
+{groups}{none}</section>
+</div></main>{FOOTER}"#,
+        header = header(true),
+        title = text(
+            "h1",
+            "",
+            ("Give your AI real tools", "Beri AI Anda tool yang nyata")
+        ),
+        lead = text(
+            "p",
+            r#"class="lead""#,
+            (
+                "One address for Claude, ChatGPT, Gemini and Cursor. Research and web tools are free to use, and your own services open up after you sign in.",
+                "Satu alamat untuk Claude, ChatGPT, Gemini, dan Cursor. Tool riset dan web gratis dipakai, dan layanan milik Anda terbuka setelah login.",
+            )
+        ),
+        switch = shell::segments(&[
+            ("url-guest", ("Guest", "Tamu")),
+            ("url-login", ("With login", "Dengan login")),
+        ]),
+        guest_url = endpoint(
+            "url-guest",
+            "hero-mcp-url",
+            &mcp_url,
+            ("No account needed.", "Tidak perlu akun."),
+            "",
+        ),
+        login_url = endpoint(
+            "url-login",
+            "hero-oauth-url",
+            &format!("{mcp_url}/oauth"),
+            (
+                "Your AI app asks you to sign in once.",
+                "Aplikasi AI akan meminta Anda login sekali.",
+            ),
+            " hidden",
+        ),
+        setup_title = text("h2", "", ("Set it up", "Cara memasang")),
+        setup_switch = shell::segments(&[
+            ("setup-web", ("Web apps", "Aplikasi web")),
+            ("setup-cli", ("CLI and editors", "CLI dan editor")),
+        ]),
+        claude = code_card(
+            "cfg-claude",
+            "Claude Code",
+            ("Terminal", "Terminal"),
+            &format!("claude mcp add --transport http personal-mcp-hub {mcp_url}"),
+        ),
+        gemini = code_card(
+            "cfg-gemini",
+            "Gemini CLI",
+            ("~/.gemini/settings.json", "~/.gemini/settings.json"),
+            &config("httpUrl"),
+        ),
+        cursor = code_card(
+            "cfg-cursor",
+            "Cursor",
+            (".cursor/mcp.json", ".cursor/mcp.json"),
+            &config("url"),
+        ),
+        access_title = text("h2", "", ("Guest or login", "Tamu atau login")),
+        guest_panel = access_panel(
+            ("Guest", "Tamu"),
+            format!("{guest_count} tool"),
+            (
+                "Research, web and utility tools without an account. The limit counts per IP address.",
+                "Tool riset, web, dan utilitas tanpa akun. Batas pemakaian dihitung per alamat IP.",
+            ),
+        ),
+        login_panel = access_panel(
+            ("Login", "Login"),
+            format!("{login_count} tool"),
+            (
+                "Adds memory, reminders and blueprints that only you can see. Tools for a service appear once you connect it.",
+                "Ditambah memori, pengingat, dan blueprint yang hanya bisa Anda lihat. Tool sebuah layanan muncul setelah dihubungkan.",
+            ),
+        ),
+        tools_title = text("h2", "", ("All tools", "Semua tool")),
+        groups = tool_groups(),
+        none = text(
+            "p",
+            r#"id="no-tools" class="muted" hidden"#,
+            ("No tool matches.", "Tidak ada tool yang cocok.")
+        ),
+    );
+    shell::document(shell::Document {
+        title: "Personal MCP Hub",
+        head: r#"<meta name="description" content="MCP server for Claude, ChatGPT, Gemini and Cursor: research, web and automation tools." />"#,
+        body: &body,
+        script: FILTER_JS,
+    })
 }
 
-pub fn render_legal_page(state: &AppState, is_privacy: bool) -> String {
-    let base_url = escape_html_attr(&state.env.public_base_url);
-    let title = if is_privacy {
-        "Privacy Policy — Personal MCP Hub"
-    } else {
-        "Terms of Service — Personal MCP Hub"
-    };
+pub fn render_legal_page(is_privacy: bool) -> String {
     let heading = if is_privacy {
         "Privacy Policy"
     } else {
@@ -839,68 +595,34 @@ pub fn render_legal_page(state: &AppState, is_privacy: bool) -> String {
     let body_html = if is_privacy {
         r#"
         <p><strong>Personal MCP Hub</strong> respects your privacy and minimizes data collection to what is strictly necessary to operate the MCP gateway.</p>
-        <h3>1. Authentication Data</h3>
+        <h2>1. Authentication Data</h2>
         <p>When you sign in via Google OAuth or email, we only store your email address to identify your dashboard session, Personal Access Tokens, and encrypted integration vault.</p>
-        <h3>2. Encrypted Integration Vault</h3>
+        <h2>2. Encrypted Integration Vault</h2>
         <p>Optional credentials you save in <code>/dashboard</code> (such as Telegram Bot Token, n8n Webhook URL/Secret, GitHub Token, or Monitored URLs) are encrypted using <strong>AES-256-GCM</strong> before storage and are never returned in plaintext.</p>
-        <h3>3. Telemetry &amp; Rate Limiting</h3>
+        <h2>3. Telemetry &amp; Rate Limiting</h2>
         <p>Public MCP requests are rate-limited by IP using a one-way SHA-256 hash prefix in memory. Recent tool call telemetry in the dashboard is kept in memory only.</p>
-        <h3>4. Contact</h3>
+        <h2>4. Contact</h2>
         <p>For data deletion or questions, you can delete your vault directly from <code>/dashboard</code> or contact the owner at <code>admin@mcp.nour.web.id</code>.</p>
         "#
     } else {
         r#"
         <p>By accessing <strong>Personal MCP Hub</strong>, you agree to use the public and authenticated MCP tools responsibly.</p>
-        <h3>1. Acceptable Use</h3>
+        <h2>1. Acceptable Use</h2>
         <p>Public tools are provided free of charge subject to per-IP rate limits. Automated abuse, scraping attacks, or attempts to bypass rate limits may result in temporary IP throttling.</p>
-        <h3>2. Private Integrations</h3>
+        <h2>2. Private Integrations</h2>
         <p>You are responsible for the tokens and webhooks you configure inside your encrypted vault in <code>/dashboard</code>. You may revoke Personal Access Tokens or delete your vault at any time.</p>
-        <h3>3. Availability</h3>
+        <h2>3. Availability</h2>
         <p>The service is provided on an "as-is" basis without uptime guarantees.</p>
         "#
     };
 
-    format!(
-        r##"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>{title}</title>
-  <link rel="icon" href="/favicon.ico" />
-  <script>
-    (function () {{
-      var t = localStorage.getItem('mcp-theme') || 'light';
-      document.documentElement.setAttribute('data-theme', t);
-    }})();
-  </script>
-  <style>
-    :root {{ --bg:#F6F8FC; --card:#FFFFFF; --text:#0F172A; --muted:#475569; --border:rgba(15,23,42,0.1); --accent:#0284C7; }}
-    html[data-theme="dark"] {{ --bg:#07090E; --card:#11141C; --text:#F8FAFC; --muted:#94A3B8; --border:rgba(255,255,255,0.1); --accent:#38BDF8; }}
-    body {{ margin:0; font-family:'Inter',system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); line-height:1.65; padding:32px 18px; }}
-    .wrap {{ max-width:740px; margin:0 auto; background:var(--card); border:1px solid var(--border); border-radius:18px; padding:28px 32px; }}
-    h1 {{ margin:0 0 6px; font-size:24px; }}
-    h3 {{ margin:20px 0 6px; font-size:15px; }}
-    p {{ margin:0 0 12px; color:var(--muted); font-size:14px; }}
-    code {{ font-family:ui-monospace,monospace; font-size:12.5px; color:var(--accent); }}
-    a {{ color:var(--accent); text-decoration:none; font-weight:600; font-size:13px; }}
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px;padding-bottom:14px;border-bottom:1px solid var(--border);">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <img src="/icon.png" alt="MCP Hub" width="32" height="32" style="border-radius:8px;" />
-        <div>
-          <h1>{heading}</h1>
-          <div style="font-size:12px;color:var(--muted);">{base_url}</div>
-        </div>
-      </div>
-      <a href="/">&larr; Back to Home</a>
-    </div>
-    {body_html}
-  </div>
-</body>
-</html>"##
-    )
+    let body = format!(
+        r#"{}<main><div class="wrap"><article class="prose"><h1>{heading}</h1>{body_html}</article></div></main>{FOOTER}"#,
+        header(false)
+    );
+    shell::document(shell::Document {
+        title: &format!("{heading} | Personal MCP Hub"),
+        body: &body,
+        ..Default::default()
+    })
 }

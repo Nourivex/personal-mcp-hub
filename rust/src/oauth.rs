@@ -18,6 +18,8 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+use crate::dashboard::ui::text;
+use crate::shell;
 use crate::config::EnvConfig;
 use crate::principal::{ADMIN_EMAIL, OwnerMarker, Principal};
 use crate::services::db::DatabaseBackend;
@@ -128,7 +130,7 @@ pub fn hash_token(token: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn sign_token<T: Serialize>(payload: &T, secret: &str) -> String {
+pub(crate) fn sign_token<T: Serialize>(payload: &T, secret: &str) -> String {
     let json = serde_json::to_vec(payload).unwrap_or_default();
     let encoded = URL_SAFE_NO_PAD.encode(json);
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key size");
@@ -137,7 +139,7 @@ fn sign_token<T: Serialize>(payload: &T, secret: &str) -> String {
     format!("{encoded}.{sig}")
 }
 
-fn verify_signed_token<T: for<'de> Deserialize<'de>>(
+pub(crate) fn verify_signed_token<T: for<'de> Deserialize<'de>>(
     token: &str,
     secret: &str,
     expected_type: &str,
@@ -352,186 +354,70 @@ fn render_authorize_html(
         urlencoding::encode(&return_to)
     );
 
-    let error_banner = error
-        .map(|e| {
-            format!(
-                r#"<div style="background:var(--err-bg);border:1px solid var(--err-border);color:var(--err-text);padding:10px 12px;border-radius:10px;margin-bottom:16px;font-size:12.5px;">{}</div>"#,
-                escape_html_attr(e)
-            )
-        })
-        .unwrap_or_default();
-
+    let approve = |copy| text("button", r#"type="submit" class="btn btn-primary wide""#, copy);
     let auth_section = match signed_in_email {
         Some(email) => format!(
-            r#"
-      <div style="background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok-text);padding:12px 14px;border-radius:12px;margin-bottom:16px;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-        <div>
-          <div style="font-size:11px;opacity:0.85;" data-i18n-en="Signed in as" data-i18n-id="Masuk sebagai">Signed in as</div>
-          <strong>{}</strong>
-        </div>
-        <a href="{}" style="padding:5px 10px;border-radius:8px;border:1px solid var(--ok-border);background:var(--surface-solid);color:var(--text);text-decoration:none;font-size:11.5px;font-weight:600;white-space:nowrap;" data-i18n-en="Switch account" data-i18n-id="Ganti akun">Switch account</a>
-      </div>
-      <button type="submit" class="btn-primary" data-i18n-en="Approve &amp; Connect" data-i18n-id="Setujui &amp; Hubungkan">Approve &amp; Connect</button>
-    "#,
+            r#"<div class="account"><div>{}<b>{}</b></div>{}</div>{}"#,
+            text("small", "", ("Signed in as", "Masuk sebagai")),
             escape_html_attr(email),
-            escape_html_attr(&switch_url),
+            text(
+                "a",
+                &format!(r#"href="{}""#, escape_html_attr(&switch_url)),
+                ("Switch account", "Ganti akun")
+            ),
+            approve(("Allow access", "Izinkan akses")),
         ),
         None => {
-            let google_btn = if has_direct_google {
-                format!(
-                    r##"<a href="{}" class="btn-alt" style="margin-bottom:10px;">
-        <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true">
-          <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
-          <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
-          <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
-          <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
-        </svg>
-        <span data-i18n-en="Continue with Google" data-i18n-id="Masuk dengan Google">Continue with Google</span>
-      </a>"##,
-                    escape_html_attr(&google_direct_url)
-                )
+            let google = if has_direct_google {
+                shell::google_button(&google_direct_url)
             } else {
                 String::new()
             };
-
             format!(
-                r#"
-      {google_btn}
-      <a href="/dashboard" target="_blank" rel="noopener noreferrer" class="btn-alt" style="margin-bottom:14px;" data-i18n-en="Open Dashboard (Email / Passkey) ↗" data-i18n-id="Buka Dashboard (Email / Passkey) ↗">Open Dashboard (Email / Passkey) ↗</a>
-      <div style="border-top:1px solid var(--border);padding-top:14px;">
-        <label for="admin_token" style="display:block;font-size:12px;font-weight:600;margin-bottom:6px;color:var(--muted);" data-i18n-en="Or paste Personal Access Token" data-i18n-id="Atau tempel Personal Access Token">Or paste Personal Access Token</label>
-        <input
-          id="admin_token"
-          name="admin_token"
-          type="password"
-          required
-          autocomplete="current-password"
-          placeholder="Paste token from /dashboard"
-          class="input-field"
-        />
-        <button type="submit" class="btn-primary" data-i18n-en="Approve &amp; Continue" data-i18n-id="Setujui &amp; Lanjutkan">Approve &amp; Continue</button>
-      </div>
-    "#
+                r#"<div class="fields">{google}{}</div>{}<div class="fields"><div class="field">{}<input id="admin_token" name="admin_token" type="password" class="input" required autocomplete="current-password" /></div>{}</div>"#,
+                text(
+                    "a",
+                    r#"href="/dashboard" target="_blank" rel="noopener noreferrer" class="btn wide""#,
+                    ("Sign in with email or passkey", "Masuk dengan email atau passkey")
+                ),
+                text("div", r#"class="or""#, ("or with a token", "atau dengan token")),
+                text(
+                    "label",
+                    r#"for="admin_token""#,
+                    ("Access token from the dashboard", "Token akses dari dashboard")
+                ),
+                approve(("Allow access", "Izinkan akses")),
             )
         }
     };
-
-    format!(
-        r##"<!DOCTYPE html>
-<html lang="en" data-theme="light">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Authorize — Personal MCP Hub</title>
-  <link rel="icon" type="image/png" href="/icon.png" />
-  <style>
-    :root, [data-theme="light"] {{
-      --bg: #F6F8FC;
-      --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56,189,248,0.14), transparent);
-      --card: rgba(255,255,255,0.92);
-      --surface-solid: #FFFFFF;
-      --text: #0F172A;
-      --muted: #475569;
-      --border: rgba(15,23,42,0.1);
-      --input-bg: #F1F5F9;
-      --accent: #0284C7;
-      --accent-2: #4F46E5;
-      --ok-bg: rgba(16,185,129,0.1);
-      --ok-text: #059669;
-      --ok-border: rgba(16,185,129,0.28);
-      --err-bg: rgba(239,68,68,0.1);
-      --err-text: #DC2626;
-      --err-border: rgba(239,68,68,0.28);
-    }}
-    [data-theme="dark"] {{
-      --bg: #07090E;
-      --bg-glow: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56,189,248,0.16), transparent);
-      --card: rgba(17,20,28,0.88);
-      --surface-solid: #11141C;
-      --text: #F8FAFC;
-      --muted: #94A3B8;
-      --border: rgba(255,255,255,0.1);
-      --input-bg: #181C27;
-      --accent: #38BDF8;
-      --accent-2: #818CF8;
-      --ok-bg: rgba(16,185,129,0.12);
-      --ok-text: #34D399;
-      --ok-border: rgba(16,185,129,0.3);
-      --err-bg: rgba(239,68,68,0.12);
-      --err-text: #F87171;
-      --err-border: rgba(239,68,68,0.3);
-    }}
-    * {{ box-sizing: border-box; }}
-    body {{ font-family: 'Inter', system-ui, -apple-system, sans-serif; background-color: var(--bg); background-image: var(--bg-glow); background-attachment: fixed; color: var(--text); display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; -webkit-font-smoothing: antialiased; }}
-    .card {{ position: relative; overflow: hidden; background: var(--card); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid var(--border); border-radius: 20px; max-width: 450px; width: 100%; padding: 28px; box-shadow: 0 12px 32px rgba(0,0,0,0.12); }}
-    .card::before {{ content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }}
-    .btn-primary {{ width: 100%; padding: 11px 16px; border: none; border-radius: 10px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #FFFFFF; font-size: 14px; font-weight: 600; cursor: pointer; }}
-    .btn-alt {{ display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); text-decoration: none; font-size: 13px; font-weight: 600; cursor: pointer; }}
-    .input-field {{ width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); font-size: 13.5px; margin-bottom: 14px; outline: none; font-family: ui-monospace, monospace; }}
-    .input-field:focus {{ border-color: var(--accent); }}
-    .client-pill {{ display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--input-bg); border: 1px solid var(--border); font-family: ui-monospace, monospace; font-size: 12px; color: var(--accent); word-break: break-all; }}
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <img src="/icon.png" alt="MCP" width="34" height="34" style="border-radius:9px;border:1px solid var(--border);" />
-        <div>
-          <h1 style="margin:0;font-size:16.5px;color:var(--text);letter-spacing:-0.01em;" data-i18n-en="Authorize Personal MCP Hub" data-i18n-id="Otorisasi Personal MCP Hub">Authorize Personal MCP Hub</h1>
-          <div style="font-size:11.5px;color:var(--muted);">OAuth 2.1 &bull; Scope: <span style="font-family:ui-monospace,monospace;">{scope_attr}</span></div>
-        </div>
-      </div>
-      <button type="button" onclick="toggleLang()" id="lang-btn" style="padding:5px 9px;border-radius:8px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;">ID</button>
-    </div>
-    <p style="margin:0 0 18px;font-size:13.5px;color:var(--muted);line-height:1.55;">
-      <span data-i18n-en="Application" data-i18n-id="Aplikasi">Application</span>
-      <span class="client-pill">{client_id_attr}</span>
-      <span data-i18n-en="is requesting access to your MCP Hub tools." data-i18n-id="meminta izin akses ke tools MCP Hub Anda.">is requesting access to your MCP Hub tools.</span>
-    </p>
-    {error_banner}
-    <form method="POST" action="/oauth/authorize">
-      <input type="hidden" name="client_id" value="{client_id_attr}" />
-      <input type="hidden" name="redirect_uri" value="{redirect_uri_attr}" />
-      <input type="hidden" name="state" value="{state_attr}" />
-      <input type="hidden" name="code_challenge" value="{code_challenge_attr}" />
-      <input type="hidden" name="code_challenge_method" value="{code_challenge_method_attr}" />
-      <input type="hidden" name="scope" value="{scope_attr}" />
-      {auth_section}
-    </form>
-  </div>
-  <script>
-    (function() {{
-      var t = localStorage.getItem('mcp-theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-      document.documentElement.setAttribute('data-theme', t);
-      var lang = localStorage.getItem('mcp-lang') || 'en';
-      applyLang(lang);
-    }})();
-    function applyLang(lang) {{
-      document.documentElement.lang = lang;
-      var els = document.querySelectorAll('[data-i18n-en]');
-      for (var i = 0; i < els.length; i++) {{
-        var val = els[i].getAttribute(lang === 'id' ? 'data-i18n-id' : 'data-i18n-en');
-        if (val) els[i].textContent = val;
-      }}
-      var btn = document.getElementById('lang-btn');
-      if (btn) btn.textContent = lang === 'id' ? 'EN' : 'ID';
-    }}
-    function toggleLang() {{
-      var next = (document.documentElement.lang || 'en') === 'id' ? 'en' : 'id';
-      localStorage.setItem('mcp-lang', next);
-      applyLang(next);
-    }}
-  </script>
-</body>
-</html>"##,
-        client_id_attr = escape_html_attr(client_id),
-        redirect_uri_attr = escape_html_attr(redirect_uri),
-        state_attr = escape_html_attr(state),
-        code_challenge_attr = escape_html_attr(code_challenge),
-        code_challenge_method_attr = escape_html_attr(code_challenge_method),
-        scope_attr = escape_html_attr(scope),
-    )
+    let hidden: String = [
+        ("client_id", client_id),
+        ("redirect_uri", redirect_uri),
+        ("state", state),
+        ("code_challenge", code_challenge),
+        ("code_challenge_method", code_challenge_method),
+        ("scope", scope),
+    ]
+    .iter()
+    .map(|(name, value)| {
+        format!(
+            r#"<input type="hidden" name="{name}" value="{}" />"#,
+            escape_html_attr(value)
+        )
+    })
+    .collect();
+    let card = format!(
+        r#"{}<p><b class="mono">{}</b> {}</p>{}<form method="POST" action="/oauth/authorize">{hidden}{auth_section}</form>"#,
+        text("h1", "", ("Allow access?", "Izinkan akses?")),
+        escape_html_attr(client_id),
+        text(
+            "span",
+            "",
+            ("wants to use your MCP tools.", "ingin memakai tool MCP Anda.")
+        ),
+        shell::error_box(error),
+    );
+    shell::card_page("Allow access | Personal MCP Hub", &card)
 }
 
 fn parse_basic_auth_header(headers: &HeaderMap) -> (Option<String>, Option<String>) {
